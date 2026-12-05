@@ -225,9 +225,12 @@ GND   ─────────── GPIO0   烧录时必须拉低
 
 ```
 [boot] clear pin: >= 8s clear wifi, >= 30s factory reset
+[boot] GPIO2 idle level = 1
 ```
 
-如果打印的是别的数字，说明板子上还是旧固件。
+`GPIO2 idle level` 必须是 **1**。如果是 0，说明引脚没被上拉住，设备会在你没碰它的时候就开始计时，超过 30 秒后任意一次电平跳变都会触发恢复出厂。
+
+如果阈值打印的是别的数字，说明板子上还是旧固件。
 
 清网和出厂执行时也会分别打印：
 
@@ -379,6 +382,7 @@ pio run -e esp01_1m -t upload   # 需先把 ap_test 放进 src 或用 Arduino ID
 | v0.1 | 基础 MQTT 上报、LWT、retained、GPIO3 检测、GPIO0 继电器 |
 | v0.2 | 增加 AP 热点配网、EEPROM 存配置、页面配置表单 |
 | v0.3 | 设备 ID 改为 MAC；双槽 EEPROM + CRC32；GPIO2 分级清配置；日志移到 GPIO1；WiFi 超时 25s → 10s；清配置阈值 5/10s → 8/30s |
+| v0.3.1 | 修复 GPIO2 悬空被误读为低电平：`INPUT` 改 `INPUT_PULLUP`，清配置脚加 60 ms 去抖，启动打印空闲电平 |
 
 ---
 

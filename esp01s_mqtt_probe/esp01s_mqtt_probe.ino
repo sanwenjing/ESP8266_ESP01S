@@ -92,6 +92,9 @@ bool     relayState = false;
 bool     rawLast    = false;
 uint8_t  stableCnt  = 0;
 
+bool     clrRawLast = false;
+uint8_t  clrStable  = 0;
+
 bool          clearHeld  = false;
 unsigned long clearStart = 0;
 uint8_t       clearLevel = 0;
@@ -219,14 +222,14 @@ void pollClearPin() {
   if (clearing) return;
   if (millis() < STARTUP_QUIET_MS) return;
 
-  bool low = (digitalRead(PIN_CLEAR) == LOW);
+  bool low = readClearDebounced();
 
   if (low) {
     if (!clearHeld) {
       clearHeld  = true;
       clearStart = millis();
       clearLevel = 0;
-      logs("[cfg] clear pin down");
+      logs("[cfg] clear pin DOWN");
     }
     unsigned long held = millis() - clearStart;
     if (held >= FACTORY_MS)       clearLevel = 2;
@@ -234,6 +237,10 @@ void pollClearPin() {
   } else {
     if (clearHeld) {
       clearHeld = false;
+      unsigned long held = millis() - clearStart;
+      Serial.print("[cfg] clear pin UP after ");
+      Serial.print(held / 1000);
+      Serial.println("s");
       if (clearLevel == 2) {
         clearing = true;
         doFactoryReset();
@@ -241,7 +248,7 @@ void pollClearPin() {
         clearing = true;
         doClearWifi();
       } else {
-        logs("[cfg] released too early, ignored");
+        logs("[cfg] too short, ignored");
       }
       clearLevel = 0;
     }
@@ -277,6 +284,19 @@ void onMqttMessage(char* topic, byte* payload, unsigned int len) {
 }
 
 /* ==================== 去抖 ==================== */
+/* 清配置脚：连续 3 次采样一致才认，约 60ms，防噪声误判 */
+bool readClearDebounced() {
+  bool raw = (digitalRead(PIN_CLEAR) == LOW);
+  if (raw == clrRawLast) {
+    if (clrStable < 3) clrStable++;
+  } else {
+    clrRawLast = raw;
+    clrStable  = 0;
+  }
+  if (clrStable >= 3) return raw;
+  return clearHeld;   // 还没稳，保持上一次的判定
+}
+
 bool readTripDebounced() {
   bool raw = (digitalRead(PIN_TRIP) == LOW);
   if (raw == rawLast) {
@@ -486,7 +506,12 @@ void setup() {
   Serial.println(gDefaultDev);
 
   pinMode(PIN_TRIP, INPUT_PULLUP);
-  pinMode(PIN_CLEAR, INPUT);       // 外部已有 2k2 上拉，内部不用再开
+  // GPIO2 只有板载 LED 经 2k2 到 VCC，高阻输入时电平不确定，
+  // 必须开内部上拉，否则会一直读到低，被误判为"一直按住"
+  pinMode(PIN_CLEAR, INPUT_PULLUP);
+  delay(5);
+  Serial.print("[boot] GPIO2 idle level = ");
+  Serial.println(digitalRead(PIN_CLEAR));
 
   digitalWrite(PIN_RELAY, HIGH);   // 先写电平再设输出，避免上电误吸合
   pinMode(PIN_RELAY, OUTPUT);
