@@ -5,8 +5,8 @@
  *   1. device_id 默认取 MAC 去冒号（12 位十六进制），出厂唯一
  *   2. 双槽 EEPROM + CRC32，配置永不因掉电写坏而丢失
  *   3. 短接 GPIO2 到 GND 分级清配置：
- *        按住 8-20 秒松手  → 只清 WiFi（ssid/pass）
- *        按住 >=20 秒松手   → 恢复出厂（全部回默认，dev 回自己的 MAC）
+ *        按住 8-30 秒松手  → 只清 WiFi（ssid/pass），broker 配置保留
+ *        按住 >=30 秒松手   → 恢复出厂（全部回默认，dev 回自己的 MAC）
  *   4. AP 页面加「只清 WiFi」「恢复出厂」两个按钮
  *   5. 启动后 3 秒内不检测 GPIO2，防上电毛刺
  *
@@ -74,7 +74,7 @@ char   gDefaultDev[16];   // MAC 去冒号，12 位
 
 #define STARTUP_QUIET_MS   3000UL
 #define CLEAR_WIFI_MS      8000UL
-#define FACTORY_MS         20000UL
+#define FACTORY_MS         30000UL
 
 enum Mode { M_CONNECT, M_ONLINE, M_AP };
 
@@ -191,7 +191,7 @@ bool saveConfig() {
 
 /* ==================== 清配置 ==================== */
 void doClearWifi() {
-  logs("[cfg] clear wifi");
+  logs("[cfg] CLEAR WIFI -> ssid/pass only, host/port/user kept");
   memset(cfg.ssid, 0, sizeof(cfg.ssid));
   memset(cfg.pass, 0, sizeof(cfg.pass));
   if (!saveConfig()) logs("[cfg] SAVE FAILED");
@@ -200,7 +200,7 @@ void doClearWifi() {
 }
 
 void doFactoryReset() {
-  logs("[cfg] factory reset");
+  logs("[cfg] FACTORY RESET -> all fields back to default");
   memset(cfg.ssid, 0, sizeof(cfg.ssid));
   memset(cfg.pass, 0, sizeof(cfg.pass));
   memset(cfg.host, 0, sizeof(cfg.host));
@@ -340,8 +340,8 @@ hr{border:0;border-top:1px solid #e2e4e8;margin:24px 0}
 
 <div class="hint">
 不联网也能清：短接 GPIO2 到 GND<br>
-按 8-20 秒松手 = 只清 WiFi<br>
-按满 20 秒松手 = 恢复出厂<br>
+按 8-30 秒松手 = 只清 WiFi<br>
+按满 30 秒松手 = 恢复出厂<br>
 （先上电等 3 秒再短接）
 </div>
 </body></html>
@@ -465,6 +465,11 @@ void setup() {
   delay(50);
   Serial.println();
   Serial.println("[boot] ESP-01S probe v0.3");
+  Serial.print("[boot] clear pin: >= ");
+  Serial.print(CLEAR_WIFI_MS / 1000);
+  Serial.print("s clear wifi, >= ");
+  Serial.print(FACTORY_MS / 1000);
+  Serial.println("s factory reset");
 
   // 取 MAC 作为出厂设备 ID
   WiFi.persistent(false);          // 不把 WiFi 配置反复写 Flash

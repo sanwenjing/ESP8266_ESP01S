@@ -208,8 +208,8 @@ GND   ─────────── GPIO0   烧录时必须拉低
 | 按住时长 | 松手后 |
 |---|---|
 | < 8 秒 | 不动作 |
-| 8–20 秒 | 只清 WiFi（ssid / pass），MQTT 配置保留 |
-| ≥ 20 秒 | 恢复出厂（全部回默认） |
+| 8–30 秒 | 只清 WiFi（ssid / pass），broker 配置保留 |
+| ≥ 30 秒 | 恢复出厂（全部回默认） |
 
 清完自动重启并开热点。
 
@@ -218,6 +218,25 @@ GND   ─────────── GPIO0   烧录时必须拉低
 ### 方式二：AP 页面按钮
 
 配网页底部有两个按钮：**只清 WiFi 配置**、**恢复出厂设置**，效果和短接完全一致。
+
+### 怎么确认板上跑的是哪一版阈值
+
+上电时串口会打印当前生效的阈值：
+
+```
+[boot] clear pin: >= 8s clear wifi, >= 30s factory reset
+```
+
+如果打印的是别的数字，说明板子上还是旧固件。
+
+清网和出厂执行时也会分别打印：
+
+```
+[cfg] CLEAR WIFI -> ssid/pass only, host/port/user kept
+[cfg] FACTORY RESET -> all fields back to default
+```
+
+看到第二行，说明按超了 30 秒。
 
 ### 恢复出厂之后
 
@@ -359,7 +378,7 @@ pio run -e esp01_1m -t upload   # 需先把 ap_test 放进 src 或用 Arduino ID
 |---|---|
 | v0.1 | 基础 MQTT 上报、LWT、retained、GPIO3 检测、GPIO0 继电器 |
 | v0.2 | 增加 AP 热点配网、EEPROM 存配置、页面配置表单 |
-| v0.3 | 设备 ID 改为 MAC；双槽 EEPROM + CRC32；GPIO2 分级清配置；日志移到 GPIO1；WiFi 超时 25s → 10s；清配置阈值 5/10s → 8/20s |
+| v0.3 | 设备 ID 改为 MAC；双槽 EEPROM + CRC32；GPIO2 分级清配置；日志移到 GPIO1；WiFi 超时 25s → 10s；清配置阈值 5/10s → 8/30s |
 
 ---
 
