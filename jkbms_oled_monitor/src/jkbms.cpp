@@ -282,6 +282,17 @@ static void onNotify(BLERemoteCharacteristic *chr, uint8_t *data, size_t len, bo
   (void)isNotify;
   s_rxBytes += (uint32_t)len;
   s_rxNotifyCount++;
+  // 小包单独打出来：极空正常情况下不会发这么短的包，
+  // 收到 3 字节之类的基本都是状态/错误提示，是定位问题的关键线索。
+  if (len <= 16) {
+    char hx[64];
+    int n = 0;
+    for (size_t i = 0; i < len && n < (int)sizeof(hx) - 3; i++)
+      n += snprintf(hx + n, sizeof(hx) - n, "%02X", data[i]);
+    hx[n] = 0;
+    Serial.printf("[JK] 收到小包 %u 字节: %s\n", (unsigned)len, hx);
+    Logbuf::printf("RX small %u: %s", (unsigned)len, hx);
+  }
   for (size_t i = 0; i < len; i++) pushByte(data[i]);
 }
 
@@ -565,6 +576,17 @@ static bool connectBlocking(const char *mac, uint8_t addrType) {
   // 连上以后先把它有什么全打出来：型号/固件不认识时，这是唯一能定条件的证据
   dumpServices();
 
+  // MTU 必须先谈下来：极空一帧 300 字节，一次 notify 发不完；
+  // 很多固件在 MTU 只有 23 时会干脆一个包都不发（写请求收下了，就是不回数据）。
+  bool mtuReq = s_client->setMTU(247);
+  {
+    uint32_t t0 = millis();
+    while (millis() - t0 < 2500 && s_client->getMTU() < 100) vTaskDelay(pdMS_TO_TICKS(50));
+    Serial.printf("[JK] MTU 协商：请求 %d，实际 %u\n", (int)mtuReq, (unsigned)s_client->getMTU());
+    Logbuf::printf("MTU req=%d got=%u", (int)mtuReq, (unsigned)s_client->getMTU());
+  }
+  vTaskDelay(pdMS_TO_TICKS(300));
+
   // ---------------- 找数据通道并探测 ----------------
   // 不同批次/型号的极空，FFE1 的写属性（有响应 / 无响应）和通知配置并不完全一样。
   // 这里不再"猜一种写法"，而是把候选特征 × 两种写方式挨个试一遍，
@@ -626,6 +648,8 @@ static bool connectBlocking(const char *mac, uint8_t addrType) {
   bool got = false;
   for (int ci = 0; ci < nCand && !got; ci++) {
     BLERemoteCharacteristic *c = cands[ci];
+    Serial.printf("[JK] 候选#%d = %s\n", ci + 1, c->getUUID().toString().c_str());
+    Logbuf::printf("CAND #%d %s", ci + 1, c->getUUID().toString().c_str());
     for (int wr = 0; wr < 2 && !got; wr++) {
       const bool withResp = (wr == 1);
       c->registerForNotify(onNotify, true, true);
