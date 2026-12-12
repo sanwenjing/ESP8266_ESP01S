@@ -39,14 +39,27 @@
 - 首次上电（NVS 里没存设备）会自动扫描 8 秒，列出附近所有极空设备（按信号强弱排序），
   轻按选中、按住 3 秒确认，之后每次通电都直连这台。
 
-## 屏幕
+## 屏幕（全中文）
 
-1. 总览：电量大字、电压、电流、功率、温度、压差、充放电 MOS
-2. 单体 1-8 / 9-16 / 17-24 / 25-32（按实际串数自动增减）
-3. 温度与均衡：T1、T2、MOS、均衡电流、最高最低单体、压差、MOS 开关
-4. 信息：型号、硬件/软件版本、运行时间、串数、循环次数、RSSI、帧计数/校验错误数
+| 页 | 表头 | 内容 |
+| --- | --- | --- |
+| 总览 | `已连接 -62` … `实时` | 总压、电流、电量、功率 |
+| 单体 | `单体 1-6` … `均3.312V` | 每页 6 节，串数多就多几页（16 串 = 3 页） |
+| 温度 | `温度与开关` | T1/T2、MOS 温度、均衡电流、压差、充电/放电 MOS 开关 |
+| 信息 | `设备` … 型号 | 硬件/软件版本、运行时长、串数、循环次数 |
 
-未连接或超过 4 秒没收到数据时，状态栏显示 `NO LINK` / `STALE`，数值保留最后一帧，方便区分"断线"和"真没电"。
+超过 4 秒没收到数据，状态栏的「实时」变「延时」，数值保留最后一帧，方便区分"断线"和"真没电"。
+
+中文是点阵字模，不是字体文件也不是图片：`src/cnfont.h` / `cnfont.cpp` 由脚本生成，
+只打包界面里实际用到的字（现在 98 个汉字，约 3KB）。
+
+**改了界面文字必须重新生成字模**，否则新字显示不出来：
+
+```powershell
+python tools\gen_cnfont.py     # 扫 src/ui.cpp、src/main.cpp 里的汉字，重新出点阵
+```
+
+字高 15px，一行最多 8 个汉字；数值用 U8g2 的 6x13 / 7x13B ASCII 字库，两者按基线对齐。
 
 ## 烧录
 
@@ -59,12 +72,12 @@ pio device monitor      # 串口日志 115200
 
 生成的固件在 `C:\pio_build\jkbms_oled\esp32c3\`（本机 build_dir 在仓库外，原因见文末）。
 
-`firmware\` 里放了一份编好并上机烧过的 v0.1.1：
+`firmware\` 里放了一份编好并上机烧过的 v0.1.2：
 
 | 文件 | 用途 | 烧录地址 |
 | --- | --- | --- |
-| `jkbms_oled_monitor_v0.1.1_factory.bin` | 含 bootloader + 分区表 + app 的整片镜像，推荐用它 | `0x0` |
-| `jkbms_oled_monitor_v0.1.1.bin` | 只有 app，配已有的 bootloader/分区表 | `0x10000` |
+| `jkbms_oled_monitor_v0.1.2_factory.bin` | 含 bootloader + 分区表 + app 的整片镜像，推荐用它 | `0x0` |
+| `jkbms_oled_monitor_v0.1.2.bin` | 只有 app，配已有的 bootloader/分区表 | `0x10000` |
 
 接线图、使用流程、常见问题在 **`docs\接线与使用说明.md`**（图：`docs\接线图.png`）。
 
@@ -73,7 +86,7 @@ SuperMini 刷法（按住 BOOT 再插 USB 进下载模式）：
 ```powershell
 pio run -e esp32c3 -t upload --upload-port COM5   # 一条命令搞定编译+烧录
 # 或者不装 PlatformIO，用 esptool：
-python -m esptool --chip esp32c3 -p COM5 -b 460800 write_flash 0x0 firmware\jkbms_oled_monitor_v0.1.1_factory.bin
+python -m esptool --chip esp32c3 -p COM5 -b 460800 write_flash 0x0 firmware\jkbms_oled_monitor_v0.1.2_factory.bin
 ```
 
 首次编译会下载 RISC-V 工具链（673MB）和 RISC-V gdb（45MB），之后是增量编译。
@@ -132,7 +145,7 @@ python -m esptool --chip esp32c3 -p COM5 -b 460800 write_flash 0x0 firmware\jkbm
 
 | 环境 | 板子 | 结果 | RAM | Flash |
 | --- | --- | --- | --- | --- |
-| `esp32c3` | ESP32-C3 SuperMini（真机目标） | SUCCESS，`firmware.bin` 588KB，合并镜像 652KB | 7.9%（25.9KB/320KB） | 45.9%（588KB/1.25MB） |
+| `esp32c3` | ESP32-C3 SuperMini（真机目标） | SUCCESS，`firmware.bin` 588KB，合并镜像 652KB | 8.1%（26.6KB/320KB） | 45.9%（602KB/1.25MB） |
 | `esp32check` | ESP32 Dev Module（仅排版自检） | SUCCESS | 11.8%（38.6KB/320KB） | 43.4%（569KB/1.25MB） |
 
 `esp32check` 只是排版自检用的目标板，**不要**把它的 bin 刷进 C3。

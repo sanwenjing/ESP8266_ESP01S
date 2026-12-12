@@ -120,7 +120,7 @@ static void applyResetConfirm() {
   g_dlgConfirm = false;
   g_retryDelay = RECONNECT_MIN_MS;
   g_attempt = 0;
-  Ui::message("LINK CLEARED", "scanning...");
+  Ui::message("已清除连接", "正在重新搜索");
   delay(600);
   startScan();
 }
@@ -221,7 +221,7 @@ static void pollButton() {
 // ---------------- 渲染 ----------------
 static void computeScreens() {
   BmsData d = JkBms::snapshot();
-  int cs = (d.cellCount + 7) / 8;
+  int cs = (d.cellCount + 5) / 6;
   if (cs < 1) cs = 1;
   if (cs > 4) cs = 4;
   g_cellScreens = cs;

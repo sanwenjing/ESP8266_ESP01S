@@ -3,7 +3,10 @@
 #include <U8g2lib.h>
 #include <Wire.h>
 #include <math.h>
+#include <stdio.h>
+#include <string.h>
 
+#include "cnfont.h"
 #include "config.h"
 
 #if OLED_SWITCH_SH1106
@@ -12,20 +15,104 @@ static U8G2_SH1106_128X64_NONAME_F_HW_I2C u8g2(U8G2_R0, U8X8_PIN_NONE);
 static U8G2_SSD1306_128X64_NONAME_F_HW_I2C u8g2(U8G2_R0, U8X8_PIN_NONE);
 #endif
 
-#define F_SM u8g2_font_5x7_tf
-#define F_TX u8g2_font_6x10_tf
-#define F_BD u8g2_font_7x13B_tr
-#define F_BG u8g2_font_helvB14_tr
+// 数值：小字 6x13 / 粗体 7x13B；中文：cnfont.h 的 16px 点阵
+#define F_NUM u8g2_font_6x13_tf
+#define F_VAL u8g2_font_7x13B_tr
 
-static void centerStr(int y, const char *s) {
-  int w = u8g2.getStrWidth(s);
-  u8g2.drawStr((128 - w) / 2, y, s);
+// 正文三行的顶边（16px 字身）
+#define L1 16
+#define L2 32
+#define L3 48
+#define BAR 0
+
+// ---------------- 中文 + ASCII 混排 ----------------
+static const CnGlyph *findGlyph(uint32_t cp) {
+  for (uint16_t i = 0; i < CN_GLYPHS_COUNT; i++) {
+    if (CN_GLYPHS[i].cp == cp) return &CN_GLYPHS[i];
+  }
+  return nullptr;
 }
 
-static void rightStr(int xRight, int y, const char *s) {
-  int w = u8g2.getStrWidth(s);
-  u8g2.drawStr(xRight - w, y, s);
+// 取一个 UTF-8 码点，p 前移
+static uint32_t utf8Next(const char *&p) {
+  uint8_t c = (uint8_t)*p;
+  if (c < 0x80) {
+    p++;
+    return c;
+  }
+  if ((c & 0xE0) == 0xC0 && p[1]) {
+    uint32_t cp = ((uint32_t)(c & 0x1F) << 6) | (p[1] & 0x3F);
+    p += 2;
+    return cp;
+  }
+  if ((c & 0xF0) == 0xE0 && p[1] && p[2]) {
+    uint32_t cp = ((uint32_t)(c & 0x0F) << 12) | ((uint32_t)(p[1] & 0x3F) << 6) | (p[2] & 0x3F);
+    p += 3;
+    return cp;
+  }
+  p++;
+  return '?';
 }
+
+static int glyphAdv(uint32_t cp, bool bold) {
+  if (cp < 0x80) return bold ? 7 : 6;
+  const CnGlyph *g = findGlyph(cp);
+  return g ? g->adv : (CN_FONT_H / 2);
+}
+
+static int strW(const char *s, bool bold) {
+  int w = 0;
+  while (*s) w += glyphAdv(utf8Next(s), bold);
+  return w;
+}
+
+static void drawMix(int x, int yTop, const char *s, bool bold) {
+  const int base = yTop + 13;  // 与 6x13 / 7x13 基线对齐
+  char run[24];
+  int n = 0;
+  const char *p = s;
+  while (*p) {
+    const char *q = p;
+    uint32_t cp = utf8Next(q);
+    if (cp < 0x80) {
+      run[n++] = (char)cp;
+      if (n >= (int)sizeof(run) - 1) {
+        run[n] = 0;
+        u8g2.setFont(bold ? F_VAL : F_NUM);
+        u8g2.drawStr(x, base, run);
+        x += strW(run, bold);
+        n = 0;
+      }
+    } else {
+      if (n) {
+        run[n] = 0;
+        u8g2.setFont(bold ? F_VAL : F_NUM);
+        u8g2.drawStr(x, base, run);
+        x += strW(run, bold);
+        n = 0;
+      }
+      const CnGlyph *g = findGlyph(cp);
+      if (g) {
+        u8g2.drawBitmap(x, yTop, (g->w + 7) / 8, CN_FONT_H, CN_BLOB + g->off);
+        x += g->adv;
+      } else {
+        x += CN_FONT_H / 2;
+      }
+    }
+    p = q;
+  }
+  if (n) {
+    run[n] = 0;
+    u8g2.setFont(bold ? F_VAL : F_NUM);
+    u8g2.drawStr(x, base, run);
+  }
+}
+
+static void txt(int x, int yTop, const char *s) { drawMix(x, yTop, s, false); }
+static void txtB(int x, int yTop, const char *s) { drawMix(x, yTop, s, true); }
+static void txtC(int yTop, const char *s) { drawMix((128 - strW(s, false)) / 2, yTop, s, false); }
+static void txtR(int xRight, int yTop, const char *s) { drawMix(xRight - strW(s, false), yTop, s, false); }
+static void txtBR(int xRight, int yTop, const char *s) { drawMix(xRight - strW(s, true), yTop, s, true); }
 
 static void holdBar(uint32_t heldMs, uint32_t target) {
   if (target == 0 || heldMs < 200) return;
@@ -52,243 +139,228 @@ void Ui::begin() {
 
 void Ui::splash(const char *target) {
   u8g2.clearBuffer();
-  u8g2.setFont(F_BD);
-  centerStr(24, "JK-BMS MON");
-  u8g2.setFont(F_SM);
+  txtC(L1, "极空电量表");
   char b[40];
   snprintf(b, sizeof(b), "v%s", FW_VERSION);
-  centerStr(36, b);
-  snprintf(b, sizeof(b), "target: %s", target && target[0] ? target : "none");
-  centerStr(52, b);
+  txtC(L2, b);
+  snprintf(b, sizeof(b), "目标 %s", target && target[0] ? target : "未设置");
+  txtC(L3, b);
   u8g2.sendBuffer();
 }
 
 void Ui::scanning() {
   u8g2.clearBuffer();
-  u8g2.setFont(F_BD);
-  centerStr(26, "SCANNING");
-  u8g2.setFont(F_SM);
-  char b[32];
-  snprintf(b, sizeof(b), "%d seconds", SCAN_SECONDS);
-  centerStr(42, b);
+  txtC(L1, "正在搜索");
+  char b[24];
+  snprintf(b, sizeof(b), "%d 秒", SCAN_SECONDS);
+  txtC(L2, b);
+  txtC(L3, "请让板子通电");
   u8g2.sendBuffer();
 }
 
 void Ui::list(const ScanItem *items, int count, int sel) {
   u8g2.clearBuffer();
-  u8g2.setFont(F_SM);
-  char hdr[32];
-  snprintf(hdr, sizeof(hdr), "FOUND %d  (HOLD 3s=OK)", count);
-  u8g2.drawStr(0, 7, hdr);
-  u8g2.drawHLine(0, 9, 128);
+  char b[32];
+  snprintf(b, sizeof(b), "找到%d个", count);
+  txt(0, BAR, b);
+  txtR(126, BAR, "长按选中");
+  u8g2.drawHLine(0, 15, 128);
 
   int first = 0;
-  if (sel >= 4) first = sel - 3;
-  for (int i = 0; i < 4; i++) {
+  if (sel >= 3) first = sel - 2;
+  for (int i = 0; i < 3; i++) {
     int idx = first + i;
     if (idx >= count) break;
-    int y = 20 + i * 12;
+    int y = 16 + i * 16;
     const ScanItem &it = items[idx];
     if (idx == sel) {
-      u8g2.drawBox(0, y - 8, 128, 11);
+      u8g2.drawBox(0, y - 1, 128, 16);
       u8g2.setDrawColor(0);
     }
-    char b[40];
-    snprintf(b, sizeof(b), "%s", it.name);
-    u8g2.drawStr(2, y, b);
-    u8g2.setDrawColor(1);
+    txtB(2, y, it.name);
     snprintf(b, sizeof(b), "%d", it.rssi);
-    rightStr(126, y, b);
+    txtR(125, y, b);
+    u8g2.setDrawColor(1);
   }
   u8g2.sendBuffer();
 }
 
 void Ui::noDevice() {
   u8g2.clearBuffer();
-  u8g2.setFont(F_BD);
-  centerStr(24, "NO JK DEVICE");
-  u8g2.setFont(F_SM);
-  centerStr(38, "check BMS power / range");
-  centerStr(50, "press = rescan");
+  txtC(L1, "没找到保护板");
+  txtC(L2, "检查电量距离");
+  txtC(L3, "轻按重新搜索");
   u8g2.sendBuffer();
 }
 
 void Ui::connecting(const char *name, int attempt) {
   u8g2.clearBuffer();
-  u8g2.setFont(F_BD);
-  centerStr(22, "CONNECTING");
-  u8g2.setFont(F_SM);
-  centerStr(38, name && name[0] ? name : "-");
+  txtC(L1, "正在连接");
   char b[32];
-  snprintf(b, sizeof(b), "attempt %d", attempt);
-  centerStr(52, b);
+  snprintf(b, sizeof(b), "%s", name && name[0] ? name : "-");
+  txtC(L2, b);
+  snprintf(b, sizeof(b), "第%d次", attempt);
+  txtC(L3, b);
   u8g2.sendBuffer();
 }
 
 void Ui::retry(const char *name, int attempt, int inSec) {
   u8g2.clearBuffer();
-  u8g2.setFont(F_BD);
-  centerStr(22, "NO LINK");
-  u8g2.setFont(F_SM);
-  centerStr(38, name && name[0] ? name : "-");
+  txtC(L1, "连不上");
   char b[40];
-  snprintf(b, sizeof(b), "retry %d in %ds", attempt, inSec < 0 ? 0 : inSec);
-  centerStr(52, b);
+  snprintf(b, sizeof(b), "%s", name && name[0] ? name : "-");
+  txtC(L2, b);
+  snprintf(b, sizeof(b), "%d秒后重试", inSec < 0 ? 0 : inSec);
+  txtC(L3, b);
+  (void)attempt;
   u8g2.sendBuffer();
 }
 
 void Ui::message(const char *l1, const char *l2) {
   u8g2.clearBuffer();
-  u8g2.setFont(F_BD);
-  centerStr(28, l1);
-  u8g2.setFont(F_SM);
-  centerStr(44, l2);
+  txtC(L1, l1);
+  txtC(L2, l2);
   u8g2.sendBuffer();
 }
 
 static void drawStatusBar(bool connected, int rssi, bool stale) {
-  u8g2.setFont(F_SM);
-  char b[24];
+  char b[16];
   if (connected) {
-    snprintf(b, sizeof(b), "LINK %d", rssi);
-    u8g2.drawStr(0, 7, b);
-    rightStr(126, 7, stale ? "STALE" : "LIVE");
+    txt(0, BAR, "已连接");
+    snprintf(b, sizeof(b), "%d", rssi);
+    txt(strW("已连接", false) + 2, BAR, b);
+    txtR(126, BAR, stale ? "延时" : "实时");
   } else {
-    u8g2.drawStr(0, 7, "NO LINK");
-    rightStr(126, 7, "WAIT");
+    txt(0, BAR, "未连接");
+    txtR(126, BAR, "等待");
   }
-  u8g2.drawHLine(0, 9, 128);
+  u8g2.drawHLine(0, 15, 128);
 }
 
 static void screenOverview(const BmsData &d, const UiCtx &ctx, bool stale) {
   drawStatusBar(ctx.connected, ctx.rssi, stale);
   if (!d.valid) {
-    u8g2.setFont(F_BD);
-    centerStr(36, "WAIT DATA");
+    txtC(L2, "等数据");
     return;
   }
 
   char b[32];
-  u8g2.setFont(F_BG);
-  snprintf(b, sizeof(b), "%u%%", d.soc);
-  u8g2.drawStr(2, 34, b);
-
-  u8g2.setFont(F_TX);
+  txt(0, L1, "总压");
   snprintf(b, sizeof(b), "%.2fV", d.packVoltage);
-  rightStr(126, 22, b);
-  snprintf(b, sizeof(b), "%+.1fA", d.currentA);
-  rightStr(126, 33, b);
+  txtB(34, L1, b);
 
-  u8g2.setFont(F_BD);
+  txt(0, L2, "电流");
+  snprintf(b, sizeof(b), "%+.2fA", d.currentA);
+  txtB(34, L2, b);
+
+  txt(0, L3, "电量");
+  snprintf(b, sizeof(b), "%u%%", d.soc);
+  txtB(34, L3, b);
   snprintf(b, sizeof(b), "%.0fW", fabsf(d.packVoltage * d.currentA));
-  u8g2.drawStr(2, 49, b);
-
-  u8g2.setFont(F_SM);
-  snprintf(b, sizeof(b), "T %.0f/%.0f MOS %.0f", d.t1, d.t2, d.tMos);
-  u8g2.drawStr(0, 58, b);
-  snprintf(b, sizeof(b), "d %umV  %uS%uP", (unsigned)d.deltaMv, d.mosCharge ? 1 : 0,
-           d.mosDischarge ? 1 : 0);
-  u8g2.drawStr(0, 64, b);
+  txtBR(126, L3, b);
 }
 
 static void screenCells(const BmsData &d, int firstCell) {
   char b[24];
-  int last = firstCell + 8;
+  int last = firstCell + 6;
   if (last > (int)d.cellCount) last = (int)d.cellCount;
-  u8g2.setFont(F_SM);
-  snprintf(b, sizeof(b), "CELLS %d-%d  avg %.3f d %umV", firstCell + 1, last,
-           d.avgMv / 1000.0f, (unsigned)d.deltaMv);
-  u8g2.drawStr(0, 7, b);
-  u8g2.drawHLine(0, 9, 128);
+  txt(0, BAR, "单体");
+  snprintf(b, sizeof(b), "%d-%d", firstCell + 1, last);
+  txt(32, BAR, b);
+  snprintf(b, sizeof(b), "均%.3fV", d.avgMv / 1000.0f);
+  txtR(126, BAR, b);
+  u8g2.drawHLine(0, 15, 128);
 
-  u8g2.setFont(F_TX);
-  for (int i = 0; i < 8; i++) {
+  for (int i = 0; i < 6; i++) {
     int idx = firstCell + i;
     if (idx >= d.cellCount) break;
-    int col = i / 4;
-    int row = i % 4;
-    int x = col ? 66 : 2;
-    int y = 21 + row * 12;
+    int col = i / 3;
+    int row = i % 3;
+    int x0 = col ? 68 : 2;
+    int yTop = 17 + row * 16;
     snprintf(b, sizeof(b), "%2d %u.%03u", idx + 1, d.cellMv[idx] / 1000, d.cellMv[idx] % 1000);
-    u8g2.drawStr(x, y, b);
+    txt(x0, yTop, b);
   }
 }
 
 static void screenTemps(const BmsData &d) {
-  char b[32];
-  u8g2.setFont(F_SM);
-  u8g2.drawStr(0, 7, "TEMP / BALANCE / MOS");
-  u8g2.drawHLine(0, 9, 128);
-  u8g2.setFont(F_TX);
+  char b[40];
+  txtC(BAR, "温度与开关");
+  u8g2.drawHLine(0, 15, 128);
 
-  snprintf(b, sizeof(b), "T1 %.1fC   T2 %.1fC", d.t1, d.t2);
-  u8g2.drawStr(2, 21, b);
+  snprintf(b, sizeof(b), "T1 %.1f T2 %.1f", d.t1, d.t2);
+  txt(0, L1, b);
+
   snprintf(b, sizeof(b), "MOS %.1fC", d.tMos);
-  u8g2.drawStr(2, 32, b);
+  txt(0, L2, b);
+  snprintf(b, sizeof(b), "均衡%+.3fA", d.balCurrentA);
+  txtR(126, L2, b);
 
-  u8g2.setFont(F_SM);
-  snprintf(b, sizeof(b), "BAL %+.3fA %s", d.balCurrentA, d.balActive ? "ON" : "off");
-  u8g2.drawStr(0, 43, b);
-  float mxV = 0, mnV = 0;
-  if (d.maxCellNo >= 1 && d.maxCellNo <= d.cellCount) mxV = d.cellMv[d.maxCellNo - 1] / 1000.0f;
-  if (d.minCellNo >= 1 && d.minCellNo <= d.cellCount) mnV = d.cellMv[d.minCellNo - 1] / 1000.0f;
-  snprintf(b, sizeof(b), "MAX #%u %.3fV MIN #%u %.3fV", d.maxCellNo, mxV, d.minCellNo, mnV);
-  u8g2.drawStr(0, 52, b);
-  snprintf(b, sizeof(b), "d %umV  CHG %s  DSG %s", (unsigned)d.deltaMv, d.mosCharge ? "ON" : "off",
-           d.mosDischarge ? "ON" : "off");
-  u8g2.drawStr(0, 61, b);
+  txt(0, L3, "压差");
+  snprintf(b, sizeof(b), "%umV", (unsigned)d.deltaMv);
+  txt(34, L3, b);
+  txt(58, L3, "充");
+  txt(74, L3, d.mosCharge ? "开" : "关");
+  txt(92, L3, "放");
+  txt(108, L3, d.mosDischarge ? "开" : "关");
 }
 
 static void screenInfo(const BmsDeviceInfo &info, const BmsData &d, const UiCtx &ctx, bool stale) {
+  (void)stale;
+  (void)ctx;
   char b[40];
-  u8g2.setFont(F_SM);
-  u8g2.drawStr(0, 7, info.valid ? info.vendor : "device info n/a");
-  u8g2.drawHLine(0, 9, 128);
+  txt(0, BAR, "设备");
+  txtR(126, BAR, info.valid && info.vendor[0] ? info.vendor : "-");
+  u8g2.drawHLine(0, 15, 128);
 
-  snprintf(b, sizeof(b), "HW %s  SW %s", info.hw, info.sw);
-  u8g2.drawStr(0, 19, b);
+  txt(0, L1, "硬件");
+  snprintf(b, sizeof(b), "%s", info.valid ? info.hw : "-");
+  txt(34, L1, b);
+  txt(70, L1, "软件");
+  snprintf(b, sizeof(b), "%s", info.valid ? info.sw : "-");
+  txt(102, L1, b);
 
   uint32_t up = info.uptimeS;
-  snprintf(b, sizeof(b), "UP %lud %02luh %02lum", (unsigned long)(up / 86400),
-           (unsigned long)((up % 86400) / 3600), (unsigned long)((up % 3600) / 60));
-  u8g2.drawStr(0, 29, b);
+  txt(0, L2, "运行");
+  snprintf(b, sizeof(b), "%lud %02luh", (unsigned long)(up / 86400), (unsigned long)((up % 86400) / 3600));
+  txt(34, L2, b);
 
-  snprintf(b, sizeof(b), "CELLS %u  CYC %lu", (unsigned)d.cellCount, (unsigned long)d.cycles);
-  u8g2.drawStr(0, 39, b);
-
-  snprintf(b, sizeof(b), "RSSI %d  %s", ctx.rssi, stale ? "STALE" : "OK");
-  u8g2.drawStr(0, 49, b);
-
-  snprintf(b, sizeof(b), "F %lu  ERR %lu", (unsigned long)JkBms::frameCount(),
-           (unsigned long)JkBms::frameErrorCount());
-  u8g2.drawStr(0, 59, b);
+  txt(0, L3, "串数");
+  snprintf(b, sizeof(b), "%u", (unsigned)d.cellCount);
+  txt(34, L3, b);
+  txt(56, L3, "循环");
+  snprintf(b, sizeof(b), "%lu", (unsigned long)d.cycles);
+  txt(88, L3, b);
 }
 
 static void drawDialog(bool confirm) {
-  u8g2.drawFrame(6, 14, 116, 38);
-  u8g2.setFont(F_SM);
-  centerStr(26, "RESET LINK ?");
+  // 先把底下的内容擦掉，否则会和对话框叠在一起
+  u8g2.setDrawColor(0);
+  u8g2.drawBox(0, 2, 128, 62);
+  u8g2.setDrawColor(1);
 
-  const char *a = "CANCEL";
-  const char *b = "OK";
-  int aw = u8g2.getStrWidth(a);
-  int bw = u8g2.getStrWidth(b);
-  int ax = 20, bx = 84;
+  u8g2.drawFrame(2, 4, 124, 42);
+  txtC(6, "重置连接?");
+
+  const char *a = "取消";
+  const char *b = "确定";
+  int aw = strW(a, false);
+  int bw = strW(b, false);
+  int ax = 20, bx = 80;
   if (!confirm) {
-    u8g2.drawBox(ax - 3, 31, aw + 6, 11);
+    u8g2.drawBox(ax - 6, 26, aw + 12, 18);
     u8g2.setDrawColor(0);
-    u8g2.drawStr(ax, 40, a);
+    txt(ax, 26, a);
     u8g2.setDrawColor(1);
-    u8g2.drawStr(bx, 40, b);
+    txt(bx, 26, b);
   } else {
-    u8g2.drawStr(ax, 40, a);
-    u8g2.drawBox(bx - 3, 31, bw + 6, 11);
+    txt(ax, 26, a);
+    u8g2.drawBox(bx - 6, 26, bw + 12, 18);
     u8g2.setDrawColor(0);
-    u8g2.drawStr(bx, 40, b);
+    txt(bx, 26, b);
     u8g2.setDrawColor(1);
   }
-  u8g2.setFont(F_SM);
-  centerStr(50, "press=switch hold3=ok");
+  txtC(48, "轻按切换 长按定");
 }
 
 void Ui::main(int screen, int cellScreens, const UiCtx &ctx) {
@@ -301,10 +373,8 @@ void Ui::main(int screen, int cellScreens, const UiCtx &ctx) {
   if (screen == 0) {
     screenOverview(d, ctx, stale);
   } else if (screen >= 1 && screen <= cellScreens) {
-    drawStatusBar(ctx.connected, ctx.rssi, stale);
-    screenCells(d, (screen - 1) * 8);
+    screenCells(d, (screen - 1) * 6);
   } else if (screen == cellScreens + 1) {
-    drawStatusBar(ctx.connected, ctx.rssi, stale);
     screenTemps(d);
   } else {
     screenInfo(info, d, ctx, stale);
