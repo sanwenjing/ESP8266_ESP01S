@@ -406,12 +406,15 @@ static void screenDiag(const BmsData &d, const UiCtx &ctx, bool stale) {
   snprintf(b, sizeof(b), "广播包 %lu", (unsigned long)JkBms::scanAdvCount());
   txt(0, L2, b);
 
-  snprintf(b, sizeof(b), "帧%lu 错%lu", (unsigned long)JkBms::frameCount(),
-           (unsigned long)JkBms::frameErrorCount());
-  txt(0, L3, b);
   if (ctx.connected) {
+    snprintf(b, sizeof(b), "服务%d 特征%d", JkBms::serviceCount(), JkBms::charCount());
+    txt(0, L3, b);
     snprintf(b, sizeof(b), "%d", ctx.rssi);
     txtBR(126, L2, b);
+  } else {
+    snprintf(b, sizeof(b), "帧%lu 错%lu", (unsigned long)JkBms::frameCount(),
+             (unsigned long)JkBms::frameErrorCount());
+    txt(0, L3, b);
   }
 }
 

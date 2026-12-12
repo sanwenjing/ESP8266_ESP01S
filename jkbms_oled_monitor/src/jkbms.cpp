@@ -376,6 +376,30 @@ void JkBms::begin() {
   NimBLEDevice::setMTU(247);
 }
 
+// ---------------- 连接后探测 ----------------
+static int s_svcCount = 0;
+static int s_chrCount = 0;
+static int s_dataOk = 0;
+
+// 把对端所有服务/特征打到串口。设备型号不确定时，这一张表就是全部线索。
+static void dumpServices() {
+  s_svcCount = 0;
+  s_chrCount = 0;
+  if (!s_client) return;
+  auto &svcs = s_client->getServices(true);
+  s_svcCount = (int)svcs.size();
+  Serial.printf("[BLE] 服务 %d 个\n", s_svcCount);
+  for (auto *s : svcs) {
+    Serial.printf("[BLE]  %s\n", s->getUUID().toString().c_str());
+    auto &chrs = s->getCharacteristics(true);
+    for (auto *c : chrs) {
+      s_chrCount++;
+      Serial.printf("[BLE]    %s 读%d 写%d 无应写%d 通知%d\n", c->getUUID().toString().c_str(),
+                    c->canRead(), c->canWrite(), c->canWriteNoResponse(), c->canNotify());
+    }
+  }
+}
+
 bool JkBms::connectTo(const char *mac, uint8_t addrType) {
   NimBLEDevice::getScan()->stop();  // 连接期间不扫描，射频时间片全给连接
   disconnect();
@@ -401,18 +425,42 @@ bool JkBms::connectTo(const char *mac, uint8_t addrType) {
     return false;
   }
 
+  // 连上以后先把它有什么全打出来：型号/固件不认识时，这是唯一能定条件的证据
+  dumpServices();
+
   NimBLERemoteService *svc = s_client->getService(NimBLEUUID((uint16_t)0xFFE0));
   if (!svc) svc = s_client->getService(NimBLEUUID("0000ffe0-0000-1000-8000-00805f9b34fb"));
-  if (!svc) {
-    Serial.println("[JK] 没找到 FFE0 服务");
-    disconnect();
-    return false;
-  }
 
-  NimBLERemoteCharacteristic *ch = svc->getCharacteristic(NimBLEUUID((uint16_t)0xFFE1));
-  if (!ch) ch = svc->getCharacteristic(NimBLEUUID("0000ffe1-0000-1000-8000-00805f9b34fb"));
+  NimBLERemoteCharacteristic *ch = nullptr;
+  if (svc) {
+    ch = svc->getCharacteristic(NimBLEUUID((uint16_t)0xFFE1));
+    if (!ch) ch = svc->getCharacteristic(NimBLEUUID("0000ffe1-0000-1000-8000-00805f9b34fb"));
+    if (!ch) {
+      // FFE0 在但 FFE1 不在：退一步，在这条服务里找第一个能通知+写的特征
+      for (auto *c : svc->getCharacteristics(true)) {
+        if (c->canNotify() && (c->canWrite() || c->canWriteNoResponse())) {
+          ch = c;
+          break;
+        }
+      }
+    }
+  }
   if (!ch) {
-    Serial.println("[JK] 没找到 FFE1 特征");
+    // 没有 FFE0：全场找第一个“能通知 + 能写”的特征，有就先当数据通道用
+    for (auto *s : s_client->getServices(true)) {
+      for (auto *c : s->getCharacteristics(true)) {
+        if (c->canNotify() && (c->canWrite() || c->canWriteNoResponse())) {
+          ch = c;
+          Serial.printf("[JK] 没有 FFE0，暂用 %s / %s 当数据通道\n", s->getUUID().toString().c_str(),
+                        c->getUUID().toString().c_str());
+          break;
+        }
+      }
+      if (ch) break;
+    }
+  }
+  if (!ch) {
+    Serial.println("[JK] 这台设备没有可用的通知+写特征，拿不到数据");
     disconnect();
     return false;
   }
@@ -423,6 +471,8 @@ bool JkBms::connectTo(const char *mac, uint8_t addrType) {
     return false;
   }
   s_chr = ch;
+  s_dataOk = 1;
+  Serial.printf("[JK] 数据通道 %s\n", ch->getUUID().toString().c_str());
 
   sendRequest(0x97);
   vTaskDelay(pdMS_TO_TICKS(150));
@@ -444,6 +494,10 @@ void JkBms::disconnect() {
 }
 
 bool JkBms::isConnected() { return s_client && s_client->isConnected(); }
+
+int JkBms::serviceCount() { return s_svcCount; }
+int JkBms::charCount() { return s_chrCount; }
+int JkBms::dataCharReady() { return s_dataOk; }
 
 int8_t JkBms::rssi() { return s_client ? s_client->getRssi() : 0; }
 

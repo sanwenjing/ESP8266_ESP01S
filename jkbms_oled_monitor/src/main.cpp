@@ -170,12 +170,10 @@ static void onHold3() {
   if (st == ST_LIST && JkBms::scanCount() > 0) {
     const ScanItem *it = JkBms::scanItem(g_listSel);
     if (!it) return;
-    if (!it->isJk) {  // 不是极空就不让连，否则会一直连一个连不上的东西
-      Serial.printf("[APP] skip %s：未判定为极空\n", it->mac);
-      Ui::message("不是极空", "往下再挑一个");
-      delay(800);
-      Ui::list(JkBms::scanItem(0), JkBms::scanCount(), JkBms::scanJkCount(), g_listSel);
-      return;
+    // 识别不出型号也允许连：连上后会把对端的服务/特征全列到串口，
+    // 这就是“到底该按什么条件认设备”的依据。
+    if (!it->isJk) {
+      Serial.printf("[APP] %s 未判定为极空，仍按用户选择尝试连接\n", it->mac);
     }
     strncpy(g_mac, it->mac, sizeof(g_mac) - 1);
     strncpy(g_name, it->name, sizeof(g_name) - 1);

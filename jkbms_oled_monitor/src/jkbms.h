@@ -74,4 +74,9 @@ uint32_t frameCount();
 uint32_t frameErrorCount();
 uint32_t lastFrameAgeMs();
 
+// 连接后探测到的服务/特征数量（诊断用）
+int serviceCount();
+int charCount();
+int dataCharReady();  // 1=已找到可读写通知的特征
+
 }  // namespace JkBms
