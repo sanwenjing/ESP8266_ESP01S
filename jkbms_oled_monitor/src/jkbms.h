@@ -81,6 +81,7 @@ uint32_t lastFrameAgeMs();
 int serviceCount();
 int charCount();
 int dataCharReady();  // 1=已找到可读写通知的特征
+const char *probeLine();  // 最近一次数据通道探测的简要结果（屏上一行 ASCII）
 int lastConnectError();  // 最近一次连接失败的错误码（ESP_GATT 状态，0 表示没失败过）
 
 }  // namespace JkBms

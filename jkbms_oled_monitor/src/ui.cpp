@@ -272,6 +272,9 @@ static void screenOverview(const BmsData &d, const UiCtx &ctx, bool stale) {
   drawStatusBar(ctx.connected, ctx.rssi, stale);
   if (!d.valid) {
     txtC(L2, "等数据");
+    // 第三行放探测摘要（如 P1N w1/1 rx0）：连上但收不到数时，一眼能看出试过哪种组合
+    const char *pl = JkBms::probeLine();
+    if (pl && pl[0]) txtC(L3, pl);
     return;
   }
 

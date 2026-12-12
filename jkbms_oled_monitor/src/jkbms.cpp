@@ -272,16 +272,23 @@ static void pushByte(uint8_t b) {
   }
 }
 
+// 收到的通知字节数：用来判断"订阅上没上、回包有没有来"，
+// 屏上看不到串口时就靠这两个数进日志。
+static volatile uint32_t s_rxBytes = 0;
+static volatile uint32_t s_rxNotifyCount = 0;
+
 static void onNotify(BLERemoteCharacteristic *chr, uint8_t *data, size_t len, bool isNotify) {
   (void)chr;
   (void)isNotify;
+  s_rxBytes += (uint32_t)len;
+  s_rxNotifyCount++;
   for (size_t i = 0; i < len; i++) pushByte(data[i]);
 }
 
 // ---------------- 请求帧 ----------------
 // 20 字节：AA 55 90 EB <cmd> 00 ... 00 <checksum>
 // cmd: 0x96 实时数据（同时当心跳），0x97 设备信息
-static bool sendRequest(uint8_t cmd) {
+static bool sendRequest(uint8_t cmd, bool withResponse = false) {
   if (!s_chr) return false;
   uint8_t f[20] = {0};
   f[0] = 0xAA;
@@ -294,7 +301,7 @@ static bool sendRequest(uint8_t cmd) {
   for (int i = 0; i < 19; i++) crc += f[i];
   f[19] = crc;
   s_lastReqMs = millis();
-  return s_chr->writeValue(f, sizeof(f), false);
+  return s_chr->writeValue(f, sizeof(f), withResponse);
 }
 
 static inline int lc(int c) { return (c >= 'A' && c <= 'Z') ? c + 32 : c; }
@@ -435,6 +442,7 @@ static int s_svcCount = 0;
 static int s_lastErr = 0;
 static int s_chrCount = 0;
 static int s_dataOk = 0;
+static char s_probeLine[24] = {0};  // 屏上显示的探测摘要
 
 // 把对端所有服务/特征打到串口。设备型号不确定时，这一张表就是全部线索。
 static void dumpServices() {
@@ -557,7 +565,22 @@ static bool connectBlocking(const char *mac, uint8_t addrType) {
   // 连上以后先把它有什么全打出来：型号/固件不认识时，这是唯一能定条件的证据
   dumpServices();
 
+  // ---------------- 找数据通道并探测 ----------------
+  // 不同批次/型号的极空，FFE1 的写属性（有响应 / 无响应）和通知配置并不完全一样。
+  // 这里不再"猜一种写法"，而是把候选特征 × 两种写方式挨个试一遍，
+  // 每种组合都记一条日志（写成功没、收到几条通知、多少字节）。
+  // 上车跑一次，日志就能告诉我们卡在哪一步。
   std::map<std::string, BLERemoteService *> *svcs = s_client->getServices();
+
+  BLERemoteCharacteristic *cands[4] = {nullptr, nullptr, nullptr, nullptr};
+  int nCand = 0;
+  auto pushCand = [&](BLERemoteCharacteristic *c) {
+    if (!c || nCand >= 4) return;
+    for (int i = 0; i < nCand; i++)
+      if (cands[i] == c) return;
+    cands[nCand++] = c;
+  };
+
   BLERemoteService *svc = nullptr;
   if (svcs) {
     for (auto &kv : *svcs) {
@@ -567,25 +590,17 @@ static bool connectBlocking(const char *mac, uint8_t addrType) {
       }
     }
   }
-
-  BLERemoteCharacteristic *ch = nullptr;
   if (svc) {
     std::map<std::string, BLERemoteCharacteristic *> *chrs = svc->getCharacteristics();
     if (chrs) {
-      for (auto &kc : *chrs) {
-        BLERemoteCharacteristic *c = kc.second;
-        if (!c) continue;
-        if (c->getUUID().equals(BLEUUID((uint16_t)0xFFE1))) {
-          ch = c;
-          break;
-        }
-        // FFE1 不在：先记下第一个“能通知+写”的，作为候选
-        if (!ch && c->canNotify() && (c->canWrite() || c->canWriteNoResponse())) ch = c;
-      }
+      for (auto &kc : *chrs)  // FFE1 最优先
+        if (kc.second && kc.second->getUUID().equals(BLEUUID((uint16_t)0xFFE1))) pushCand(kc.second);
+      for (auto &kc : *chrs)  // 其次 FFE0 里其它"能通知+能写"的
+        if (kc.second && kc.second->canNotify() && (kc.second->canWrite() || kc.second->canWriteNoResponse()))
+          pushCand(kc.second);
     }
   }
-  if (!ch && svcs) {
-    // 没有 FFE0：全场找第一个“能通知 + 能写”的特征，有就先当数据通道用
+  if (svcs) {  // 最后：全场任何"能通知+能写"的
     for (auto &kv : *svcs) {
       BLERemoteService *s = kv.second;
       if (!s) continue;
@@ -594,34 +609,62 @@ static bool connectBlocking(const char *mac, uint8_t addrType) {
       for (auto &kc : *chrs) {
         BLERemoteCharacteristic *c = kc.second;
         if (c && c->canNotify() && (c->canWrite() || c->canWriteNoResponse())) {
-          ch = c;
-          Serial.printf("[JK] 没有 FFE0，暂用 %s / %s 当数据通道\n", s->getUUID().toString().c_str(),
-                        c->getUUID().toString().c_str());
+          pushCand(c);
           break;
         }
       }
-      if (ch) break;
     }
   }
-  if (!ch) {
+  if (nCand == 0) {
     Serial.println("[JK] 这台设备没有可用的通知+写特征，拿不到数据");
+    Logbuf::printf("PROBE 没有通知+写特征");
     JkBms::disconnect();
     return false;
   }
+  Serial.printf("[JK] 候选数据通道 %d 个\n", nCand);
 
-  ch->registerForNotify(onNotify, true, true);
-  s_chr = ch;
-  s_dataOk = 1;
-  Serial.printf("[JK] 数据通道 %s\n", ch->getUUID().toString().c_str());
+  bool got = false;
+  for (int ci = 0; ci < nCand && !got; ci++) {
+    BLERemoteCharacteristic *c = cands[ci];
+    for (int wr = 0; wr < 2 && !got; wr++) {
+      const bool withResp = (wr == 1);
+      c->registerForNotify(onNotify, true, true);
+      vTaskDelay(pdMS_TO_TICKS(300));
+      s_chr = c;
+      s_rxBytes = 0;
+      s_rxNotifyCount = 0;
+      bool w1 = sendRequest(0x97, withResp);
+      vTaskDelay(pdMS_TO_TICKS(200));
+      bool w2 = sendRequest(0x96, withResp);
+      uint32_t t0 = millis();
+      while (millis() - t0 < 2500 && s_rxBytes == 0) vTaskDelay(pdMS_TO_TICKS(50));
+      Serial.printf("[JK] 探测#%d %s 写=%d/%d 通知=%lu条 收到=%lu字节\n", ci + 1,
+                    withResp ? "带响应" : "无响应", (int)w1, (int)w2,
+                    (unsigned long)s_rxNotifyCount, (unsigned long)s_rxBytes);
+      Logbuf::printf("PROBE #%d %s wr=%d/%d nt=%lu rx=%lu", ci + 1, withResp ? "R" : "N", (int)w1,
+                     (int)w2, (unsigned long)s_rxNotifyCount, (unsigned long)s_rxBytes);
+      snprintf(s_probeLine, sizeof(s_probeLine), "P%d%s w%d/%d rx%lu", ci + 1, withResp ? "R" : "N",
+               (int)w1, (int)w2, (unsigned long)(s_rxBytes ? 1 : 0));
+      if (s_rxBytes > 0) {
+        got = true;
+        Serial.printf("[JK] 数据通道确定：%s（%s写）\n", c->getUUID().toString().c_str(),
+                      withResp ? "带响应" : "无响应");
+      }
+    }
+  }
 
-  sendRequest(0x97);
-  vTaskDelay(pdMS_TO_TICKS(150));
-  sendRequest(0x96);
+  s_chr = cands[0];
+  s_dataOk = 1;  // 通道已就绪（能不能收到数据看上一条 PROBE 日志）
   s_lastDevReqMs = millis();
 
   int r = (int)s_client->getRssi();
-  Serial.printf("[JK] 已连接 %s，RSSI %d\n", mac, r);
-  Logbuf::printf("CONN ok %s rssi=%d", mac, r);
+  if (got) {
+    Serial.printf("[JK] 已连接 %s，RSSI %d\n", mac, r);
+    Logbuf::printf("CONN ok %s rssi=%d", mac, r);
+  } else {
+    Serial.println("[JK] 连上了但四种组合都没收到数据，见上面 PROBE 日志");
+    Logbuf::printf("CONN ok-no-data %s rssi=%d", mac, r);
+  }
   return true;
 }
 
@@ -641,6 +684,7 @@ int JkBms::serviceCount() { return s_svcCount; }
 int JkBms::charCount() { return s_chrCount; }
 int JkBms::dataCharReady() { return s_dataOk; }
 int JkBms::lastConnectError() { return s_lastErr; }
+const char *JkBms::probeLine() { return s_probeLine; }
 
 int8_t JkBms::rssi() { return s_client ? s_client->getRssi() : 0; }
 
