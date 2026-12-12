@@ -57,8 +57,24 @@ pio run -t upload       # 烧录（自动找 COM 口；多口时加 --upload-por
 pio device monitor      # 串口日志 115200
 ```
 
-生成的固件在 `.pio\build\esp32c3\firmware.bin`，也可以拷到 `release\` 用 FLASH_DOWNLOAD_TOOLS 刷（地址 0x0）。
-首次编译会下载 RISC-V 工具链（约 200MB），之后是增量编译。
+生成的固件在 `C:\pio_build\jkbms_oled\esp32c3\`（本机 build_dir 在仓库外，原因见文末）。
+
+`release\` 里已经放了一份编好的 v0.1.0：
+
+| 文件 | 用途 | 烧录地址 |
+| --- | --- | --- |
+| `jkbms_oled_monitor_v0.1.0_factory.bin` | 含 bootloader + 分区表 + app 的整片镜像，推荐用它 | `0x0` |
+| `jkbms_oled_monitor_v0.1.0.bin` | 只有 app，配已有的 bootloader/分区表 | `0x10000` |
+
+SuperMini 刷法（按住 BOOT 再插 USB 进下载模式）：
+
+```powershell
+pio run -e esp32c3 -t upload                 # 一条命令搞定编译+烧录
+# 或者不装 PlatformIO，用 esptool：
+python -m esptool --chip esp32c3 -p COM5 -b 460800 write_flash 0x0 release\jkbms_oled_monitor_v0.1.0_factory.bin
+```
+
+首次编译会下载 RISC-V 工具链（673MB）和 RISC-V gdb（45MB），之后是增量编译。
 
 ## 协议要点（极空 JK02 BLE）
 
@@ -110,18 +126,29 @@ pio device monitor      # 串口日志 115200
 
 ## 编译状态与本机环境备注
 
-2026-12-12：`pio run -e esp32check`（ESP32 Dev Module，源码完全相同）编译链接通过，无告警。
-RAM 11.8%（38.6KB / 320KB），Flash 43.4%（569KB / 1.25MB）。
+2026-12-12：两个目标都编过了。
 
-`esp32check` 只是排版自检用的目标板，**不要**把它的 bin 刷进 C3。C3 目标 `esp32c3` 需要 RISC-V 工具链，
-本机当前没有、GitHub 又连不上，所以 C3 固件还没生成过。网络恢复后：
+| 环境 | 板子 | 结果 | RAM | Flash |
+| --- | --- | --- | --- | --- |
+| `esp32c3` | ESP32-C3 SuperMini（真机目标） | SUCCESS，`firmware.bin` 596KB，合并镜像 `firmware.factory.bin` 660KB | 7.9%（25.9KB/320KB） | 46.5%（596KB/1.25MB） |
+| `esp32check` | ESP32 Dev Module（仅排版自检） | SUCCESS | 11.8%（38.6KB/320KB） | 43.4%（569KB/1.25MB） |
+
+`esp32check` 只是排版自检用的目标板，**不要**把它的 bin 刷进 C3。
+
+C3 目标编译命令：
 
 ```powershell
-$env:PLATFORMIO_BUILD_DIR='C:\pio_build\jkbms_oled'   # 见下面"中文路径"
-pio run -e esp32c3
+cd C:\仓库\原桌面\obj\git\ESP8266_ESP01S\jkbms_oled_monitor
+pio run -e esp32c3          # build_dir 由 platformio_local.ini 指到 C:\pio_build\jkbms_oled
 ```
 
-两个环境坑（和代码无关）：
+产物在 `C:\pio_build\jkbms_oled\esp32c3\`（构建目录故意放在中文路径外）：
+`firmware.factory.bin` 可以直接按 0x0 整片刷，`firmware.bin` 是带分区表的常规用法（0x10000）。
+
+编译日志里的 1089 条告警全来自 NimBLE-Arduino 1.4.3 的 `nimconfig.h` 与 IDF 5.5 的 `sdkconfig.h`
+重复定义 `CONFIG_BT_NIMBLE_*`（我们自己的宏最后生效，正是要的配置），不是本工程代码的问题，链接正常。
+
+两个环境坑（和代码无关，都是本机 PlatformIO 安装问题）：
 
 1. **路径含中文会导致链接失败**。本仓库路径里有「仓库/原桌面」，GNU ld 建不出 `firmware.map`，
    报 `cannot open map file ... No such file or directory`。用上面的 `PLATFORMIO_BUILD_DIR` 指到纯英文目录即可，
@@ -129,4 +156,17 @@ pio run -e esp32c3
 2. 本机 PlatformIO 的 `framework-arduinoespressif32-libs` 是用第三方 lib-builder 装的（版本号 5.5.4+sha…），
    平台期望官方 3.3.9 的包，于是每次都会去 GitHub 重下。我把该包 `.piopm` 里的 `spec.uri` 改成了平台期望的地址
    （原文件备份在 `.piopm.bak`），pio 就不再重下、直接用现成的库。
+3. **C3 目标原先卡在“下载依赖”，不是编译**。这个平台（pioarduino 55.03.39）每个 env 都要校验并重下
+   RISC-V 工具链（673MB）和 `tool-riscv32-esp-elf-gdb`（45MB），两者都在 GitHub 上，本机直连被拒，
+   pio 就无声地停在下载阶段（`verbose` 也只打出两行表头）。解法三步，都是本机一次性设置：
+   - 工具链手动下好放在 `C:\pio_build\tc-riscv32`，把
+     `%USERPROFILE%\.platformio\platforms\espressif32\platform.json` 里 `toolchain-riscv32-esp` 的
+     `version`（原值是 pioarduino registry 的 zip 地址）改成 `symlink://C:/pio_build/tc-riscv32`。
+     该文件的原始备份是 `platform.json.bak`，删掉改动即可还原成“联网自动下载”。
+   - 下好的 gdb 包（sha256 `f9e56a0d…575d3f`）放成
+     `%USERPROFILE%\.platformio\dist\riscv32-esp-elf-gdb-17.1_20260402-x86_64-w64-mingw32.zip`，pio 会命中本地缓存不再联网。
+   - 手装工具链的 `package.json` 里 `name` 必须是 `toolchain-riscv32-esp`（官方包内写的是 `riscv32-esp-elf`），
+     否则 pio 建 `LoadPioPlatform` 时抛 `KeyError: 'riscv32-esp-elf'`。
+
+   换台能正常上 GitHub 的机器，这三步都不用做，`pio run -e esp32c3` 直接就能编。
 
