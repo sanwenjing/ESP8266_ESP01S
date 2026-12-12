@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "config.h"
+#include "logbuf.h"
 
 // ---------------- 内部状态 ----------------
 static NimBLEClient *s_client = nullptr;
@@ -432,13 +433,17 @@ static void dumpServices() {
   auto &svcs = s_client->getServices(true);
   s_svcCount = (int)svcs.size();
   Serial.printf("[BLE] 服务 %d 个\n", s_svcCount);
+  Logbuf::printf("SVC 服务=%d", s_svcCount);
   for (auto *s : svcs) {
     Serial.printf("[BLE]  %s\n", s->getUUID().toString().c_str());
+    Logbuf::printf("  SVC %s", s->getUUID().toString().c_str());
     auto &chrs = s->getCharacteristics(true);
     for (auto *c : chrs) {
       s_chrCount++;
       Serial.printf("[BLE]    %s 读%d 写%d 无应写%d 通知%d\n", c->getUUID().toString().c_str(),
                     c->canRead(), c->canWrite(), c->canWriteNoResponse(), c->canNotify());
+      Logbuf::printf("    CHR %s r%d w%d n%d", c->getUUID().toString().c_str(), c->canRead(),
+                     c->canWrite(), c->canNotify());
     }
   }
 }
@@ -464,6 +469,7 @@ bool JkBms::connectTo(const char *mac, uint8_t addrType) {
   }
   if (!ok) {
     Serial.printf("[JK] 连接 %s 失败\n", mac);
+    Logbuf::printf("CONN fail %s type=%u", mac, addrType);
     disconnect();
     return false;
   }
@@ -523,6 +529,7 @@ bool JkBms::connectTo(const char *mac, uint8_t addrType) {
   s_lastDevReqMs = millis();
 
   Serial.printf("[JK] 已连接 %s，RSSI %d\n", mac, (int)s_client->getRssi());
+  Logbuf::printf("CONN ok %s rssi=%d", mac, (int)s_client->getRssi());
   return true;
 }
 
@@ -577,6 +584,7 @@ bool JkBms::scanPoll() {
 
   Serial.printf("[SCAN] 结束：广播包 %lu 个，设备 %d 台，其中极空 %d 台\n",
                 (unsigned long)s_advCount, s_itemCount, s_jkCount);
+  Logbuf::printf("SCAN 包=%lu 设备=%d 极空=%d", (unsigned long)s_advCount, s_itemCount, s_jkCount);
   if (s_itemCount == 0) {
     Serial.println("[SCAN] 一个广播都没收到：空口问题，不是过滤问题。"
                    "查 3.3V 供电、天线别被手/金属挡住、半径 1 米内有没有任何 BLE 设备");
@@ -589,6 +597,16 @@ bool JkBms::scanPoll() {
                   kWhy[it.reason <= 5 ? it.reason : 0], it.name[0] ? it.name : "");
     for (int k = 0; k < it.advLen; k++) Serial.printf("%02X", it.adv[k]);
     Serial.println();
+
+    char hex[80];
+    int hn = 0;
+    for (int k = 0; k < it.advLen && hn < (int)sizeof(hex) - 3; k++) {
+      hn += snprintf(hex + hn, sizeof(hex) - hn, "%02X", it.adv[k]);
+    }
+    hex[hn] = 0;
+    Logbuf::printf("  #%d %s %s rssi=%d 命中=%s name=\"%s\" adv=%s", i + 1,
+                   it.isJk ? "极空" : "其它", it.mac, it.rssi,
+                   kWhy[it.reason <= 5 ? it.reason : 0], it.name[0] ? it.name : "", hex);
   }
   if (s_itemCount > 0 && s_jkCount == 0) {
     Serial.println("[SCAN] 有广播但没识别出极空：看上面 adv= 的字节，"
@@ -642,5 +660,13 @@ void JkBms::loop() {
   if (now - s_lastDevReqMs >= DEVINFO_INTERVAL_MS) {
     sendRequest(0x97);
     s_lastDevReqMs = now;
+  }
+
+  // 每 30 秒记一行运行状态：回来翻日志就能看出链路是不是一直在跳
+  static uint32_t lastBeat = 0;
+  if (now - lastBeat >= 30000) {
+    lastBeat = now;
+    Logbuf::printf("BEAT rssi=%d 帧=%lu 坏帧=%lu 电池=%u%%", (int)s_client->getRssi(),
+                   (unsigned long)s_frames, (unsigned long)s_ferr, (unsigned)s_data.soc);
   }
 }

@@ -9,6 +9,7 @@
 
 #include "config.h"
 #include "jkbms.h"
+#include "logbuf.h"
 #include "settings.h"
 #include "ui.h"
 
@@ -67,6 +68,7 @@ static void enterRun() {
   g_dlgOpen = false;
   setState(ST_RUN);
   Serial.println("[APP] connected -> RUN");
+  Logbuf::printf("STATE RUN");
 }
 
 static void enterRetry() {
@@ -100,6 +102,7 @@ static void startScan() {
   g_hasTarget = false;
   g_mac[0] = 0;
   g_name[0] = 0;
+  Logbuf::printf("STATE SCAN 开始");
   JkBms::scanBegin(SCAN_SECONDS);
   setState(ST_SCAN);
   Ui::scanning(SCAN_SECONDS, 0);
@@ -294,6 +297,8 @@ void setup() {
 
   Ui::begin();
   JkBms::begin();
+  Logbuf::begin();
+  Logbuf::printf("BOOT v%s", FW_VERSION);
 
   g_hasTarget = Settings::load(g_mac, sizeof(g_mac), g_name, sizeof(g_name), &g_type);
   if (g_hasTarget) {
@@ -308,6 +313,7 @@ void setup() {
 
 void loop() {
   pollButton();
+  Logbuf::tick();
   JkBms::loop();
 
   switch (st) {
