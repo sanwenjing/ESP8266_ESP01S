@@ -45,7 +45,8 @@ struct ScanItem {
   char mac[20] = {0};
   int8_t rssi = 0;
   uint8_t type = 0;
-  bool isJk = false;      // 判定为极空（名字 JK* / 厂家数据 4A4B / 广播 FFE0）
+  bool isJk = false;      // 判定为极空（名字 JK* / 厂家数据 4A4B / 广播 FFE0 / MAC 前缀 / 序列号名）
+  uint8_t reason = 0;     // 命中的是哪一条，1..5，串口里打出来方便核对
   uint8_t advLen = 0;     // 原始广播长度，诊断用
   uint8_t adv[31] = {0};  // 原始广播字节，诊断用
 };

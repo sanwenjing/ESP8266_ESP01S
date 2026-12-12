@@ -81,12 +81,12 @@ pio device monitor      # 串口日志 115200
 
 生成的固件在 `C:\pio_build\jkbms_oled\esp32c3\`（本机 build_dir 在仓库外，原因见文末）。
 
-`firmware\` 里放了一份编好并上机烧过的 v0.3.0：
+`firmware\` 里放了一份编好并上机烧过的 v0.3.1：
 
 | 文件 | 用途 | 烧录地址 |
 | --- | --- | --- |
-| `jkbms_oled_monitor_v0.3.0_factory.bin` | 含 bootloader + 分区表 + app 的整片镜像，推荐用它 | `0x0` |
-| `jkbms_oled_monitor_v0.3.0.bin` | 只有 app，配已有的 bootloader/分区表 | `0x10000` |
+| `jkbms_oled_monitor_v0.3.1_factory.bin` | 含 bootloader + 分区表 + app 的整片镜像，推荐用它 | `0x0` |
+| `jkbms_oled_monitor_v0.3.1.bin` | 只有 app，配已有的 bootloader/分区表 | `0x10000` |
 
 接线图、使用流程、常见问题在 **`docs\接线与使用说明.md`**（图：`docs\接线图.png`）。
 
@@ -95,7 +95,7 @@ SuperMini 刷法（按住 BOOT 再插 USB 进下载模式）：
 ```powershell
 pio run -e esp32c3 -t upload --upload-port COM5   # 一条命令搞定编译+烧录
 # 或者不装 PlatformIO，用 esptool：
-python -m esptool --chip esp32c3 -p COM5 -b 460800 write_flash 0x0 firmware\jkbms_oled_monitor_v0.3.0_factory.bin
+python -m esptool --chip esp32c3 -p COM5 -b 460800 write_flash 0x0 firmware\jkbms_oled_monitor_v0.3.1_factory.bin
 ```
 
 首次编译会下载 RISC-V 工具链（673MB）和 RISC-V gdb（45MB），之后是增量编译。

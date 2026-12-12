@@ -1,7 +1,7 @@
 #pragma once
 
 // ======== 版本 ========
-#define FW_VERSION "0.3.0"
+#define FW_VERSION "0.3.1"
 
 // ======== 引脚 ========
 // 屏幕排针顺序 GND / VCC / SCL / SDA，按顺序接
@@ -31,6 +31,15 @@
 #define RECONNECT_MIN_MS   2000
 #define RECONNECT_MAX_MS   30000
 #define SPLASH_MS          1500
+
+// ======== 极空识别 ========
+// 部分极空型号（疾风 App 这类）广播名是 15 位序列号，比如 50930AM62136333，
+// 既不是 JK 开头，也不带 FFE0。按实测到的蓝牙地址前缀认最可靠：
+//   28:D4:1E:1D:21:A9  ->  前缀 "28:d4:1e"
+// 换一台保护板就改这里；留空表示不按 MAC 判。
+#define JK_MAC_PREFIX  "28:d4:1e"
+// 名字像序列号（≥14 位、以数字开头、全大写字母数字）也当作极空候选
+#define JK_NAME_AS_SERIAL 1
 
 // ======== 协议 ========
 #define FRAME_LEN 300   // 极空 JK02 回包固定 300 字节，最后一字节是累加和

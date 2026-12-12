@@ -288,6 +288,29 @@ static bool sendRequest(uint8_t cmd) {
   return s_chr->writeValue(f, sizeof(f), false);
 }
 
+static inline int lc(int c) { return (c >= 'A' && c <= 'Z') ? c + 32 : c; }
+
+// 蓝牙地址前缀匹配（形如 "28:d4:1e"，忽略大小写）
+static bool macHasPrefix(const std::string &mac, const char *prefix) {
+  if (!prefix || !prefix[0]) return false;
+  size_t n = strlen(prefix);
+  if (mac.size() < n) return false;
+  for (size_t i = 0; i < n; i++) {
+    if (lc((unsigned char)mac[i]) != lc((unsigned char)prefix[i])) return false;
+  }
+  return true;
+}
+
+// 名字像序列号：>=14 位、首字符是数字、其余全是大写字母或数字（如 50930AM62136333）
+static bool nameLooksSerial(const std::string &name) {
+  if (name.size() < 14) return false;
+  if (!(name[0] >= '0' && name[0] <= '9')) return false;
+  for (char c : name) {
+    if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z'))) return false;
+  }
+  return true;
+}
+
 // ---------------- 扫描 ----------------
 // 诊断优先：附近**所有**蓝牙设备都记录下来（不再只留极空），
 // 屏上和串口都能看出「到底有没有收到广播」「收到了几台」「哪台是极空」。
@@ -296,21 +319,39 @@ class ScanCb : public NimBLEScanCallbacks {
     s_advCount++;
 
     std::string name = dev->haveName() ? dev->getName() : std::string();
-    bool isJK = (name.rfind("JK", 0) == 0) || (name.rfind("jk", 0) == 0);
+    std::string mac = dev->getAddress().toString();
+    uint8_t why = 0;  // 1=名字JK 2=厂家数据含4A4B 3=广播FFE0 4=MAC前缀 5=序列号式名字
+    bool isJK = false;
+    if (name.rfind("JK", 0) == 0 || name.rfind("jk", 0) == 0) {
+      isJK = true;
+      why = 1;
+    }
     if (!isJK && dev->haveManufacturerData()) {
       // 极空的厂家数据里 JK(4A4B) 不一定在第 1、2 字节（前面还有公司 ID 和型号字节），
-      // 所以在整段数据里找，别只看开头——这是“扫到了却认不出”的主要原因。
+      // 所以在整段数据里找，别只看开头。
       std::string md = dev->getManufacturerData();
       for (size_t k = 0; k + 1 < md.size(); k++) {
         if ((uint8_t)md[k] == 0x4A && (uint8_t)md[k + 1] == 0x4B) {
           isJK = true;
+          why = 2;
           break;
         }
       }
     }
-    if (!isJK) isJK = dev->isAdvertisingService(NimBLEUUID((uint16_t)0xFFE0));
-
-    std::string mac = dev->getAddress().toString();
+    if (!isJK && dev->isAdvertisingService(NimBLEUUID((uint16_t)0xFFE0))) {
+      isJK = true;
+      why = 3;
+    }
+    if (!isJK && macHasPrefix(mac, JK_MAC_PREFIX)) {
+      isJK = true;
+      why = 4;
+    }
+#if JK_NAME_AS_SERIAL
+    if (!isJK && nameLooksSerial(name)) {
+      isJK = true;
+      why = 5;
+    }
+#endif
     int8_t rssi = (int8_t)dev->getRSSI();
 
     for (int i = 0; i < s_itemCount; i++) {
@@ -321,6 +362,7 @@ class ScanCb : public NimBLEScanCallbacks {
         }
         if (isJK && !s_items[i].isJk) {
           s_items[i].isJk = true;
+          s_items[i].reason = why;
           s_jkCount++;
         }
         return;
@@ -335,6 +377,7 @@ class ScanCb : public NimBLEScanCallbacks {
     it.rssi = rssi;
     it.type = dev->getAddress().getType();
     it.isJk = isJK;
+    it.reason = why;
     const std::vector<uint8_t> &pl = dev->getPayload();
     size_t plen = pl.size();
     if (plen > sizeof(it.adv)) plen = sizeof(it.adv);
@@ -540,9 +583,10 @@ bool JkBms::scanPoll() {
   }
   for (int i = 0; i < s_itemCount; i++) {
     const ScanItem &it = s_items[i];
-    Serial.printf("[SCAN] #%d %s %s rssi=%d type=%u name=\"%s\" adv=",
+    static const char *kWhy[] = {"-", "名字JK", "4A4B", "FFE0", "MAC前缀", "序列号名"};
+    Serial.printf("[SCAN] #%d %s %s rssi=%d type=%u 命中=%s name=\"%s\" adv=",
                   i + 1, it.isJk ? "极空" : "其它", it.mac, it.rssi, it.type,
-                  it.name[0] ? it.name : "");
+                  kWhy[it.reason <= 5 ? it.reason : 0], it.name[0] ? it.name : "");
     for (int k = 0; k < it.advLen; k++) Serial.printf("%02X", it.adv[k]);
     Serial.println();
   }
