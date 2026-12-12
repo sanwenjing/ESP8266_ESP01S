@@ -1,14 +1,22 @@
 #include "jkbms.h"
 
-#include <NimBLEDevice.h>
+#include <BLEAdvertisedDevice.h>
+#include <BLEClient.h>
+#include <BLEDevice.h>
+#include <BLERemoteCharacteristic.h>
+#include <BLERemoteService.h>
+#include <BLEScan.h>
 #include <string.h>
 
 #include "config.h"
 #include "logbuf.h"
 
 // ---------------- 内部状态 ----------------
-static NimBLEClient *s_client = nullptr;
-static NimBLERemoteCharacteristic *s_chr = nullptr;
+// 用 ESP32 自带的 Bluedroid 协议栈（BLE/BLEDevice.h）。
+// 之前用的 NimBLE-Arduino 2.x 在这块 C3 上扫描正常、但 connect 一律
+// 14ms 内失败（status=13），换 Bluedroid 后连接请求能正常发到空中。
+static BLEClient *s_client = nullptr;
+static BLERemoteCharacteristic *s_chr = nullptr;
 
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 static BmsData s_data;
@@ -264,7 +272,7 @@ static void pushByte(uint8_t b) {
   }
 }
 
-static void onNotify(NimBLERemoteCharacteristic *chr, uint8_t *data, size_t len, bool isNotify) {
+static void onNotify(BLERemoteCharacteristic *chr, uint8_t *data, size_t len, bool isNotify) {
   (void)chr;
   (void)isNotify;
   for (size_t i = 0; i < len; i++) pushByte(data[i]);
@@ -315,23 +323,24 @@ static bool nameLooksSerial(const std::string &name) {
 // ---------------- 扫描 ----------------
 // 诊断优先：附近**所有**蓝牙设备都记录下来（不再只留极空），
 // 屏上和串口都能看出「到底有没有收到广播」「收到了几台」「哪台是极空」。
-class ScanCb : public NimBLEScanCallbacks {
-  void onResult(const NimBLEAdvertisedDevice *dev) override {
+class ScanCb : public BLEAdvertisedDeviceCallbacks {
+  void onResult(BLEAdvertisedDevice dev) override {
     s_advCount++;
 
-    std::string name = dev->haveName() ? dev->getName() : std::string();
-    std::string mac = dev->getAddress().toString();
+    std::string name = dev.haveName() ? std::string(dev.getName().c_str()) : std::string();
+    std::string mac = dev.getAddress().toString().c_str();
     uint8_t why = 0;  // 1=名字JK 2=厂家数据含4A4B 3=广播FFE0 4=MAC前缀 5=序列号式名字
     bool isJK = false;
     if (name.rfind("JK", 0) == 0 || name.rfind("jk", 0) == 0) {
       isJK = true;
       why = 1;
     }
-    if (!isJK && dev->haveManufacturerData()) {
+    if (!isJK && dev.haveManufacturerData()) {
       // 极空的厂家数据里 JK(4A4B) 不一定在第 1、2 字节（前面还有公司 ID 和型号字节），
       // 所以在整段数据里找，别只看开头。
-      std::string md = dev->getManufacturerData();
-      for (size_t k = 0; k + 1 < md.size(); k++) {
+      String md = dev.getManufacturerData();
+      size_t n = md.length();
+      for (size_t k = 0; k + 1 < n; k++) {
         if ((uint8_t)md[k] == 0x4A && (uint8_t)md[k + 1] == 0x4B) {
           isJK = true;
           why = 2;
@@ -339,7 +348,7 @@ class ScanCb : public NimBLEScanCallbacks {
         }
       }
     }
-    if (!isJK && dev->isAdvertisingService(NimBLEUUID((uint16_t)0xFFE0))) {
+    if (!isJK && dev.isAdvertisingService(BLEUUID((uint16_t)0xFFE0))) {
       isJK = true;
       why = 3;
     }
@@ -353,7 +362,7 @@ class ScanCb : public NimBLEScanCallbacks {
       why = 5;
     }
 #endif
-    int8_t rssi = (int8_t)dev->getRSSI();
+    int8_t rssi = (int8_t)dev.getRSSI();
 
     for (int i = 0; i < s_itemCount; i++) {
       if (mac == s_items[i].mac) {  // 同一台的后续广播：只更新信号，不重复入表
@@ -376,20 +385,20 @@ class ScanCb : public NimBLEScanCallbacks {
     strncpy(it.name, name.c_str(), sizeof(it.name) - 1);
     strncpy(it.mac, mac.c_str(), sizeof(it.mac) - 1);
     it.rssi = rssi;
-    it.type = dev->getAddress().getType();
+    it.type = dev.getAddressType();
     it.isJk = isJK;
     it.reason = why;
-    const std::vector<uint8_t> &pl = dev->getPayload();
-    size_t plen = pl.size();
+    uint8_t *pl = dev.getPayload();
+    size_t plen = dev.getPayloadLength();
     if (plen > sizeof(it.adv)) plen = sizeof(it.adv);
-    if (plen) memcpy(it.adv, pl.data(), plen);
+    if (pl && plen) memcpy(it.adv, pl, plen);
     it.advLen = (uint8_t)plen;
     s_itemCount++;
     if (isJK) s_jkCount++;
   }
 };
 
-static ScanCb s_scanCb;
+static ScanCb *s_scanCb = nullptr;  // 只 new 一次，反复注册同一个对象
 
 // 扫描结束后排序：极空在前，同组内信号强的在前。
 // 扫描期间不打串口：每打印一次都会阻塞几毫秒，容易丢掉后续广播包。
@@ -415,13 +424,15 @@ static void sortItems() {
 
 // ---------------- 对外接口 ----------------
 void JkBms::begin() {
-  NimBLEDevice::init("JK-OLED");
-  NimBLEDevice::setPowerLevel(ESP_PWR_LVL_P9);
-  NimBLEDevice::setMTU(247);
+  BLEDevice::init("JK-OLED");
+  BLEDevice::setPower(ESP_PWR_LVL_P9);
+  BLEDevice::setMTU(247);
+  if (!s_scanCb) s_scanCb = new ScanCb();
 }
 
 // ---------------- 连接后探测 ----------------
 static int s_svcCount = 0;
+static int s_lastErr = 0;
 static int s_chrCount = 0;
 static int s_dataOk = 0;
 
@@ -430,75 +441,159 @@ static void dumpServices() {
   s_svcCount = 0;
   s_chrCount = 0;
   if (!s_client) return;
-  auto &svcs = s_client->getServices(true);
-  s_svcCount = (int)svcs.size();
+  std::map<std::string, BLERemoteService *> *svcs = s_client->getServices();
+  s_svcCount = svcs ? (int)svcs->size() : 0;
   Serial.printf("[BLE] 服务 %d 个\n", s_svcCount);
   Logbuf::printf("SVC 服务=%d", s_svcCount);
-  for (auto *s : svcs) {
-    Serial.printf("[BLE]  %s\n", s->getUUID().toString().c_str());
-    Logbuf::printf("  SVC %s", s->getUUID().toString().c_str());
-    auto &chrs = s->getCharacteristics(true);
-    for (auto *c : chrs) {
+  if (!svcs) return;
+  for (auto &kv : *svcs) {
+    BLERemoteService *s = kv.second;
+    if (!s) continue;
+    const char *su = s->getUUID().toString().c_str();
+    Serial.printf("[BLE]  %s\n", su);
+    Logbuf::printf("  SVC %s", su);
+    std::map<std::string, BLERemoteCharacteristic *> *chrs = s->getCharacteristics();
+    if (!chrs) continue;
+    for (auto &kc : *chrs) {
+      BLERemoteCharacteristic *c = kc.second;
+      if (!c) continue;
       s_chrCount++;
-      Serial.printf("[BLE]    %s 读%d 写%d 无应写%d 通知%d\n", c->getUUID().toString().c_str(),
-                    c->canRead(), c->canWrite(), c->canWriteNoResponse(), c->canNotify());
-      Logbuf::printf("    CHR %s r%d w%d n%d", c->getUUID().toString().c_str(), c->canRead(),
-                     c->canWrite(), c->canNotify());
+      const char *cu = c->getUUID().toString().c_str();
+      Serial.printf("[BLE]    %s 读%d 写%d 无应写%d 通知%d\n", cu, c->canRead(), c->canWrite(),
+                    c->canWriteNoResponse(), c->canNotify());
+      Logbuf::printf("    CHR %s r%d w%d n%d", cu, c->canRead(), c->canWrite(), c->canNotify());
     }
   }
 }
 
+// ---------------- 连接 ----------------
+static bool connectBlocking(const char *mac, uint8_t addrType);  // 定义在下面
+
 bool JkBms::connectTo(const char *mac, uint8_t addrType) {
-  NimBLEDevice::getScan()->stop();  // 连接期间不扫描，射频时间片全给连接
-  disconnect();
-  vTaskDelay(pdMS_TO_TICKS(100));
+  return connectBlocking(mac, addrType);
+}
+
+// ---------------- 后台连接 ----------------
+// Bluedroid 的 connect() 会一直阻塞到连上或链路超时（约 30 秒）。
+// 直接在 loop 里调，屏幕会整整卡住 30 秒、按键也没反应，
+// 所以放到独立任务里跑，主循环只轮询结果。
+static volatile int s_connState = 0;  // 0=空闲 1=进行中 2=成功 3=失败
+static char s_connMac[20] = {0};
+static uint8_t s_connType = 0;
+
+static void connTask(void *param) {
+  (void)param;
+  char mac[20];
+  strncpy(mac, s_connMac, sizeof(mac) - 1);
+  mac[sizeof(mac) - 1] = 0;
+  bool ok = connectBlocking(mac, s_connType);
+  s_connState = ok ? 2 : 3;
+  vTaskDelete(NULL);
+}
+
+void JkBms::connectStart(const char *mac, uint8_t addrType) {
+  if (s_connState == 1) {  // 上一次还没结束，别再开一个任务
+    Serial.println("[JK] 上一次连接还没结束，跳过本次");
+    return;
+  }
+  strncpy(s_connMac, mac, sizeof(s_connMac) - 1);
+  s_connMac[sizeof(s_connMac) - 1] = 0;
+  s_connType = addrType;
+  s_connState = 1;
+  if (xTaskCreate(connTask, "conn", 8192, nullptr, 1, nullptr) != pdPASS) {
+    Serial.println("[JK] 连接任务创建失败");
+    s_connState = 3;
+  }
+}
+
+int JkBms::connectPoll() {
+  int s = s_connState;
+  if (s == 2) {
+    s_connState = 0;
+    return 1;
+  }
+  if (s == 3) {
+    s_connState = 0;
+    return -1;
+  }
+  return 0;
+}
+
+static bool connectBlocking(const char *mac, uint8_t addrType) {
+  // 连接期间不扫描，射频时间片全给连接
+  BLEScan *scan = BLEDevice::getScan();
+  if (scan->isScanning()) scan->stop();
+  JkBms::disconnect();
+  vTaskDelay(pdMS_TO_TICKS(300));
   s_len = 0;
 
-  s_client = NimBLEDevice::createClient();
-  if (!s_client) return false;
-  s_client->setConnectTimeout(6);
+  if (!s_client) {
+    s_client = BLEDevice::createClient();
+    if (!s_client) {
+      Serial.println("[JK] createClient 失败");
+      return false;
+    }
+  }
 
+  // 一次只尝试一种地址类型。实测在这块 C3 上，超时失败后紧接着再连
+  // 另一种类型会永久卡死（拿不到 GAP 事件），所以“换类型重试”交给主循环
+  // 下一轮退避后再做，不在这里连做两次。
   bool ok = false;
-  NimBLEAddress a1(std::string(mac), addrType);
-  ok = s_client->connect(a1);
-  if (!ok) {
-    uint8_t alt = (addrType == BLE_ADDR_PUBLIC) ? BLE_ADDR_RANDOM : BLE_ADDR_PUBLIC;
-    NimBLEAddress a2(std::string(mac), alt);
-    ok = s_client->connect(a2);
-    if (ok) Serial.printf("[JK] 用地址类型 %u 连上了\n", alt);
+  {
+    BLEAddress addr(String(mac), addrType);
+    uint32_t t0 = millis();
+    ok = s_client->connect(addr, addrType, (uint32_t)CONNECT_TIMEOUT_S * 1000UL);
+    uint32_t dur = millis() - t0;
+    Serial.printf("[JK] 连接尝试 type=%u 用时%ums -> %s\n", addrType, dur, ok ? "成功" : "失败");
+    Logbuf::printf("CONN try %s type=%u %ums ok=%d", mac, addrType, dur, ok);
   }
   if (!ok) {
     Serial.printf("[JK] 连接 %s 失败\n", mac);
     Logbuf::printf("CONN fail %s type=%u", mac, addrType);
-    disconnect();
+    s_lastErr = 0x3E;  // 屏上统一显示“对端无响应”，具体用时看日志
     return false;
   }
 
   // 连上以后先把它有什么全打出来：型号/固件不认识时，这是唯一能定条件的证据
   dumpServices();
 
-  NimBLERemoteService *svc = s_client->getService(NimBLEUUID((uint16_t)0xFFE0));
-  if (!svc) svc = s_client->getService(NimBLEUUID("0000ffe0-0000-1000-8000-00805f9b34fb"));
-
-  NimBLERemoteCharacteristic *ch = nullptr;
-  if (svc) {
-    ch = svc->getCharacteristic(NimBLEUUID((uint16_t)0xFFE1));
-    if (!ch) ch = svc->getCharacteristic(NimBLEUUID("0000ffe1-0000-1000-8000-00805f9b34fb"));
-    if (!ch) {
-      // FFE0 在但 FFE1 不在：退一步，在这条服务里找第一个能通知+写的特征
-      for (auto *c : svc->getCharacteristics(true)) {
-        if (c->canNotify() && (c->canWrite() || c->canWriteNoResponse())) {
-          ch = c;
-          break;
-        }
+  std::map<std::string, BLERemoteService *> *svcs = s_client->getServices();
+  BLERemoteService *svc = nullptr;
+  if (svcs) {
+    for (auto &kv : *svcs) {
+      if (kv.second && kv.second->getUUID().equals(BLEUUID((uint16_t)0xFFE0))) {
+        svc = kv.second;
+        break;
       }
     }
   }
-  if (!ch) {
+
+  BLERemoteCharacteristic *ch = nullptr;
+  if (svc) {
+    std::map<std::string, BLERemoteCharacteristic *> *chrs = svc->getCharacteristics();
+    if (chrs) {
+      for (auto &kc : *chrs) {
+        BLERemoteCharacteristic *c = kc.second;
+        if (!c) continue;
+        if (c->getUUID().equals(BLEUUID((uint16_t)0xFFE1))) {
+          ch = c;
+          break;
+        }
+        // FFE1 不在：先记下第一个“能通知+写”的，作为候选
+        if (!ch && c->canNotify() && (c->canWrite() || c->canWriteNoResponse())) ch = c;
+      }
+    }
+  }
+  if (!ch && svcs) {
     // 没有 FFE0：全场找第一个“能通知 + 能写”的特征，有就先当数据通道用
-    for (auto *s : s_client->getServices(true)) {
-      for (auto *c : s->getCharacteristics(true)) {
-        if (c->canNotify() && (c->canWrite() || c->canWriteNoResponse())) {
+    for (auto &kv : *svcs) {
+      BLERemoteService *s = kv.second;
+      if (!s) continue;
+      std::map<std::string, BLERemoteCharacteristic *> *chrs = s->getCharacteristics();
+      if (!chrs) continue;
+      for (auto &kc : *chrs) {
+        BLERemoteCharacteristic *c = kc.second;
+        if (c && c->canNotify() && (c->canWrite() || c->canWriteNoResponse())) {
           ch = c;
           Serial.printf("[JK] 没有 FFE0，暂用 %s / %s 当数据通道\n", s->getUUID().toString().c_str(),
                         c->getUUID().toString().c_str());
@@ -510,15 +605,11 @@ bool JkBms::connectTo(const char *mac, uint8_t addrType) {
   }
   if (!ch) {
     Serial.println("[JK] 这台设备没有可用的通知+写特征，拿不到数据");
-    disconnect();
+    JkBms::disconnect();
     return false;
   }
 
-  if (!ch->subscribe(true, onNotify)) {
-    Serial.println("[JK] 订阅通知失败");
-    disconnect();
-    return false;
-  }
+  ch->registerForNotify(onNotify, true, true);
   s_chr = ch;
   s_dataOk = 1;
   Serial.printf("[JK] 数据通道 %s\n", ch->getUUID().toString().c_str());
@@ -528,8 +619,9 @@ bool JkBms::connectTo(const char *mac, uint8_t addrType) {
   sendRequest(0x96);
   s_lastDevReqMs = millis();
 
-  Serial.printf("[JK] 已连接 %s，RSSI %d\n", mac, (int)s_client->getRssi());
-  Logbuf::printf("CONN ok %s rssi=%d", mac, (int)s_client->getRssi());
+  int r = (int)s_client->getRssi();
+  Serial.printf("[JK] 已连接 %s，RSSI %d\n", mac, r);
+  Logbuf::printf("CONN ok %s rssi=%d", mac, r);
   return true;
 }
 
@@ -537,8 +629,8 @@ void JkBms::disconnect() {
   s_chr = nullptr;
   if (s_client) {
     if (s_client->isConnected()) s_client->disconnect();
-    NimBLEDevice::deleteClient(s_client);
-    s_client = nullptr;
+    // client 只创建一次、反复复用：Bluedroid 下每次 createClient 都会 new 一个对象，
+    // 反复删建既浪费内存也容易留下没释放的连接状态。
   }
   s_len = 0;
 }
@@ -548,36 +640,37 @@ bool JkBms::isConnected() { return s_client && s_client->isConnected(); }
 int JkBms::serviceCount() { return s_svcCount; }
 int JkBms::charCount() { return s_chrCount; }
 int JkBms::dataCharReady() { return s_dataOk; }
+int JkBms::lastConnectError() { return s_lastErr; }
 
 int8_t JkBms::rssi() { return s_client ? s_client->getRssi() : 0; }
 
 static uint32_t s_scanT0 = 0;
 static uint32_t s_scanDurMs = 0;
 
-// NimBLE-Arduino 2.x 的 start() 是非阻塞的：它只负责启动，
-// 到点要自己 stop()。早期版本按 1.x 的“阻塞到结束”写法用，
-// 结果 start 完立刻 stop，一个广播包都收不到——这是最隐蔽的坑。
+// Bluedroid 的 start(duration, cb, is_continue) 只负责把硬件扫描开起来就返回，
+// 不会阻塞；到点由 scanPoll() 里的 stop() 收尾。
 void JkBms::scanBegin(int seconds) {
-  NimBLEScan *scan = NimBLEDevice::getScan();
+  BLEScan *scan = BLEDevice::getScan();
+  if (!s_scanCb) s_scanCb = new ScanCb();
   scan->stop();  // 上一次扫描可能还没彻底停，先停干净
   s_itemCount = 0;
   s_jkCount = 0;
   s_advCount = 0;
   scan->clearResults();
-  scan->setScanCallbacks(&s_scanCb, false);
+  scan->setAdvertisedDeviceCallbacks(s_scanCb, false);
   scan->setActiveScan(true);  // 主动扫描：多要一次 scan response，能拿到名字和更稳的信号
   scan->setInterval(100);
-  scan->setWindow(100);  // 窗口=间隔，接近 100% 占空比，尽量不漏广播
+  scan->setWindow(99);  // 窗口接近间隔，占空比高，尽量不漏广播
   s_scanDurMs = (uint32_t)seconds * 1000;
   s_scanT0 = millis();
   Serial.printf("[SCAN] 开始扫描 %ds\n", seconds);
-  scan->start(seconds, false, true);
+  scan->start((uint32_t)seconds, nullptr, false);
 }
 
 bool JkBms::scanPoll() {
   if (millis() - s_scanT0 < s_scanDurMs) return false;
 
-  NimBLEScan *scan = NimBLEDevice::getScan();
+  BLEScan *scan = BLEDevice::getScan();
   scan->stop();
   scan->clearResults();
   sortItems();

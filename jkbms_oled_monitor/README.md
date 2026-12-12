@@ -159,12 +159,25 @@ python -m esptool --chip esp32c3 -p COM5 -b 460800 write_flash 0x0 firmware\jkbm
 
 `esp32check` 只是排版自检用的目标板，**不要**把它的 bin 刷进 C3。
 
-**NimBLE 必须用 2.x**。最初按 `NimBLE-Arduino@^1.4.3` 编，C3 上电即崩：
-`Guru Meditation / Core 0 panic'ed (Instruction access fault)`，`MEPC = 0x00000000`（跳到空指针）。
-1.4.x 只适配 arduino-esp32 2.x（IDF4），这套平台是 arduino core 3.3.9 / IDF 5.5。改成
-`h2zero/NimBLE-Arduino@^2.3.0` 后要同步改三处 API：`NimBLEAdvertisedDeviceCallbacks` → `NimBLEScanCallbacks`、
-`setAdvertisedDeviceCallbacks()` → `setScanCallbacks()`、`onResult(NimBLEAdvertisedDevice*)` → `onResult(const NimBLEAdvertisedDevice*)`，
-另外 `setPower(ESP_PWR_LVL_P9)` 换成 `setPowerLevel()`。换版本后同机烧录即正常跑起来。
+**v0.5.0 起改用 ESP32 core 自带的 Bluedroid，不再用 NimBLE-Arduino。**
+
+原因是实测出来的硬结论：这套平台（pioarduino 55.03.39 / arduino core 3.3.9 / IDF 5.5）上的
+NimBLE-Arduino 2.3.x 在这块 C3 上**能扫不能连**——`connect()` 一律在 13~14ms 内返回 `status=13`，
+即使刚开机、从没扫描过也一样；把协议栈 `deinit/init` 重建、换地址类型、关 MTU 交换全试过都无效。
+用同样的板子写一个只用 Bluedroid 的最小程序做对照，连接请求能正常发到空中（目标不在范围时
+老实等 30 秒超时）。所以问题在 NimBLE 这条链，不在硬件、不在业务代码。
+
+切换后的代价与注意点：
+
+- Bluedroid 的 `BLEClient::connect()` 会**阻塞到链路超时（约 30 秒）**，传进去的 `timeoutMS`
+  在这版 core 里不生效。所以连接放在独立任务里跑（`JkBms::connectStart/connectPoll`），
+  主循环只轮询结果，屏幕和按键不会卡住。
+- **一次连接只试一种地址类型**。实测超时失败后紧接着再连另一种类型会永久挂死（再也收不到 GAP 事件）。
+  换类型重试交给主循环下一轮退避后再做。
+- `BLEDevice::createClient()` 每次都会 new 一个对象、且没有 `deleteClient()`，所以 client 只创建一次、反复复用。
+
+历史上踩过的 NimBLE 版本坑（留档，换回 NimBLE 时有用）：1.4.x 只适配 arduino-esp32 2.x（IDF4），
+在这套 core 3.3.9 上上电即 `Guru Meditation / Instruction access fault`；2.3.x 能跑但连接不可用，见上。
 
 C3 目标编译命令：
 

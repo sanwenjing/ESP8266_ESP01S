@@ -13,10 +13,11 @@
 #include "settings.h"
 #include "ui.h"
 
-enum AppState : uint8_t { ST_SPLASH, ST_SCAN, ST_LIST, ST_RUN, ST_RETRY };
+enum AppState : uint8_t { ST_SPLASH, ST_SCAN, ST_LIST, ST_CONNWAIT, ST_RUN, ST_RETRY };
 
 static AppState st = ST_SPLASH;
 static uint32_t stSince = 0;
+static uint32_t g_connT0 = 0;  // 本次后台连接开始时间
 
 static char g_mac[20] = {0};
 static char g_name[28] = {0};
@@ -114,11 +115,11 @@ static void doConnect() {
     return;
   }
   Ui::connecting(g_mac, g_attempt + 1);
-  if (JkBms::connectTo(g_mac, g_type)) {
-    enterRun();
-  } else {
-    enterRetry();
-  }
+  // 连接放到后台任务里做：Bluedroid 一次连接最长要等 30 秒，
+  // 在主循环里同步等会把屏幕和按键全卡住。
+  JkBms::connectStart(g_mac, g_type);
+  g_connT0 = millis();
+  setState(ST_CONNWAIT);
 }
 
 static void applyResetConfirm() {
@@ -276,6 +277,9 @@ static void render() {
         Ui::list(JkBms::scanItem(0), JkBms::scanCount(), JkBms::scanJkCount(), g_listSel);
       }
       break;
+    case ST_CONNWAIT:
+      Ui::connecting(g_mac, g_attempt + 1);
+      break;
     case ST_RETRY:
       Ui::retry(g_mac, g_attempt, ctx.retryInS, g_lastWeak);
       break;
@@ -330,6 +334,19 @@ void loop() {
     case ST_SCAN:
       if (JkBms::scanPoll()) afterScan();
       break;
+
+    case ST_CONNWAIT: {
+      int r = JkBms::connectPoll();
+      if (r == 1) {
+        enterRun();
+      } else if (r == -1) {
+        enterRetry();
+      } else if (millis() - g_connT0 > 40000) {  // 兜底：后台任务卡住也不会一直等
+        Serial.println("[APP] 连接超时（40 秒）");
+        enterRetry();
+      }
+      break;
+    }
 
     case ST_RUN:
       if (!JkBms::isConnected()) {

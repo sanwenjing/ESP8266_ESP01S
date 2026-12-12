@@ -56,7 +56,9 @@ namespace JkBms {
 void begin();
 void loop();
 
-bool connectTo(const char *mac, uint8_t addrType);
+bool connectTo(const char *mac, uint8_t addrType);  // 阻塞版（会卡界面，保留给脚本/调试）
+void connectStart(const char *mac, uint8_t addrType);  // 后台连接，不阻塞界面
+int connectPoll();  // 0=仍在连 1=成功 -1=失败（读到结果后自动清零）
 void disconnect();
 bool isConnected();
 int8_t rssi();
@@ -79,5 +81,6 @@ uint32_t lastFrameAgeMs();
 int serviceCount();
 int charCount();
 int dataCharReady();  // 1=已找到可读写通知的特征
+int lastConnectError();  // 最近一次连接失败的错误码（ESP_GATT 状态，0 表示没失败过）
 
 }  // namespace JkBms

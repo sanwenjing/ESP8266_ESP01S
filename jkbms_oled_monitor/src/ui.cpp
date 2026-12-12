@@ -238,7 +238,9 @@ void Ui::retry(const char *mac, int attempt, int inSec, bool weak) {
     txtC(L3, "信号弱 靠近点");
   } else {
     char b[32];
-    snprintf(b, sizeof(b), "%d秒后重试", inSec < 0 ? 0 : inSec);
+    int err = JkBms::lastConnectError();
+    if (err) snprintf(b, sizeof(b), "错%02X 再%d秒", err & 0xFF, inSec < 0 ? 0 : inSec);
+    else snprintf(b, sizeof(b), "%d秒后重试", inSec < 0 ? 0 : inSec);
     txtC(L3, b);
   }
   (void)attempt;
