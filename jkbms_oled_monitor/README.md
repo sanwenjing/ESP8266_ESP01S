@@ -59,19 +59,21 @@ pio device monitor      # 串口日志 115200
 
 生成的固件在 `C:\pio_build\jkbms_oled\esp32c3\`（本机 build_dir 在仓库外，原因见文末）。
 
-`release\` 里已经放了一份编好的 v0.1.0：
+`firmware\` 里放了一份编好并上机烧过的 v0.1.1：
 
 | 文件 | 用途 | 烧录地址 |
 | --- | --- | --- |
-| `jkbms_oled_monitor_v0.1.0_factory.bin` | 含 bootloader + 分区表 + app 的整片镜像，推荐用它 | `0x0` |
-| `jkbms_oled_monitor_v0.1.0.bin` | 只有 app，配已有的 bootloader/分区表 | `0x10000` |
+| `jkbms_oled_monitor_v0.1.1_factory.bin` | 含 bootloader + 分区表 + app 的整片镜像，推荐用它 | `0x0` |
+| `jkbms_oled_monitor_v0.1.1.bin` | 只有 app，配已有的 bootloader/分区表 | `0x10000` |
+
+接线图、使用流程、常见问题在 **`docs\接线与使用说明.md`**（图：`docs\接线图.png`）。
 
 SuperMini 刷法（按住 BOOT 再插 USB 进下载模式）：
 
 ```powershell
-pio run -e esp32c3 -t upload                 # 一条命令搞定编译+烧录
+pio run -e esp32c3 -t upload --upload-port COM5   # 一条命令搞定编译+烧录
 # 或者不装 PlatformIO，用 esptool：
-python -m esptool --chip esp32c3 -p COM5 -b 460800 write_flash 0x0 release\jkbms_oled_monitor_v0.1.0_factory.bin
+python -m esptool --chip esp32c3 -p COM5 -b 460800 write_flash 0x0 firmware\jkbms_oled_monitor_v0.1.1_factory.bin
 ```
 
 首次编译会下载 RISC-V 工具链（673MB）和 RISC-V gdb（45MB），之后是增量编译。
@@ -126,14 +128,21 @@ python -m esptool --chip esp32c3 -p COM5 -b 460800 write_flash 0x0 release\jkbms
 
 ## 编译状态与本机环境备注
 
-2026-12-12：两个目标都编过了。
+2026-12-12：两个目标都编过，C3 固件已烧进真机（COM49）。
 
 | 环境 | 板子 | 结果 | RAM | Flash |
 | --- | --- | --- | --- | --- |
-| `esp32c3` | ESP32-C3 SuperMini（真机目标） | SUCCESS，`firmware.bin` 596KB，合并镜像 `firmware.factory.bin` 660KB | 7.9%（25.9KB/320KB） | 46.5%（596KB/1.25MB） |
+| `esp32c3` | ESP32-C3 SuperMini（真机目标） | SUCCESS，`firmware.bin` 588KB，合并镜像 652KB | 7.9%（25.9KB/320KB） | 45.9%（588KB/1.25MB） |
 | `esp32check` | ESP32 Dev Module（仅排版自检） | SUCCESS | 11.8%（38.6KB/320KB） | 43.4%（569KB/1.25MB） |
 
 `esp32check` 只是排版自检用的目标板，**不要**把它的 bin 刷进 C3。
+
+**NimBLE 必须用 2.x**。最初按 `NimBLE-Arduino@^1.4.3` 编，C3 上电即崩：
+`Guru Meditation / Core 0 panic'ed (Instruction access fault)`，`MEPC = 0x00000000`（跳到空指针）。
+1.4.x 只适配 arduino-esp32 2.x（IDF4），这套平台是 arduino core 3.3.9 / IDF 5.5。改成
+`h2zero/NimBLE-Arduino@^2.3.0` 后要同步改三处 API：`NimBLEAdvertisedDeviceCallbacks` → `NimBLEScanCallbacks`、
+`setAdvertisedDeviceCallbacks()` → `setScanCallbacks()`、`onResult(NimBLEAdvertisedDevice*)` → `onResult(const NimBLEAdvertisedDevice*)`，
+另外 `setPower(ESP_PWR_LVL_P9)` 换成 `setPowerLevel()`。换版本后同机烧录即正常跑起来。
 
 C3 目标编译命令：
 
@@ -144,11 +153,12 @@ pio run -e esp32c3          # build_dir 由 platformio_local.ini 指到 C:\pio_b
 
 产物在 `C:\pio_build\jkbms_oled\esp32c3\`（构建目录故意放在中文路径外）：
 `firmware.factory.bin` 可以直接按 0x0 整片刷，`firmware.bin` 是带分区表的常规用法（0x10000）。
+编好的版本会另存一份到 `firmware\`。
 
-编译日志里的 1089 条告警全来自 NimBLE-Arduino 1.4.3 的 `nimconfig.h` 与 IDF 5.5 的 `sdkconfig.h`
-重复定义 `CONFIG_BT_NIMBLE_*`（我们自己的宏最后生效，正是要的配置），不是本工程代码的问题，链接正常。
+用 NimBLE 1.4.3 编时日志里会有上千条 `CONFIG_BT_NIMBLE_*` 重复定义告警（和上面那次崩溃同源）；
+换到 2.3.x 后这类告警消失，剩下的都是库内部的无害提示。
 
-两个环境坑（和代码无关，都是本机 PlatformIO 安装问题）：
+三个环境坑（和代码无关，都是本机 PlatformIO 安装问题）：
 
 1. **路径含中文会导致链接失败**。本仓库路径里有「仓库/原桌面」，GNU ld 建不出 `firmware.map`，
    报 `cannot open map file ... No such file or directory`。用上面的 `PLATFORMIO_BUILD_DIR` 指到纯英文目录即可，

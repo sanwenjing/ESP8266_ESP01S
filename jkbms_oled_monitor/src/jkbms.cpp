@@ -287,8 +287,8 @@ static bool sendRequest(uint8_t cmd) {
 }
 
 // ---------------- 扫描 ----------------
-class ScanCb : public NimBLEAdvertisedDeviceCallbacks {
-  void onResult(NimBLEAdvertisedDevice *dev) override {
+class ScanCb : public NimBLEScanCallbacks {
+  void onResult(const NimBLEAdvertisedDevice *dev) override {
     std::string name = dev->haveName() ? dev->getName() : std::string();
 
     bool isJK = (name.rfind("JK", 0) == 0) || (name.rfind("jk", 0) == 0);
@@ -334,7 +334,7 @@ static ScanCb s_scanCb;
 // ---------------- 对外接口 ----------------
 void JkBms::begin() {
   NimBLEDevice::init("JK-OLED");
-  NimBLEDevice::setPower(ESP_PWR_LVL_P9);
+  NimBLEDevice::setPowerLevel(ESP_PWR_LVL_P9);
   NimBLEDevice::setMTU(247);
 }
 
@@ -412,7 +412,7 @@ void JkBms::scanStart(int seconds) {
   NimBLEScan *scan = NimBLEDevice::getScan();
   s_itemCount = 0;
   scan->clearResults();
-  scan->setAdvertisedDeviceCallbacks(&s_scanCb, false);
+  scan->setScanCallbacks(&s_scanCb, false);
   scan->setActiveScan(true);
   scan->setInterval(100);
   scan->setWindow(99);
