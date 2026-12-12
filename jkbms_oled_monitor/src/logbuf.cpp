@@ -10,11 +10,13 @@ void flush();  // 前向声明：appendRaw 里要用
 
 namespace {
 
-// 6 个槽，每个 2000 字节，滚动覆盖最旧的：总共约 12KB 文本，
-// 按每轮扫描 15 行算，够存 60 轮左右。NVS 分区 24KB，留出余量给设置。
-const int kSlots = 6;
-const size_t kSlotMax = 2000;
-const size_t kBufMax = 1300;
+// 4 个槽，每个 600 字节，滚动覆盖最旧的，总共约 2.4KB。
+// 这块 NVS 分区实际能给的不多：之前 6×2000=12KB 时 putBytes 静默失败，
+// 日志只剩零星几行、顺序还乱；缩到 2.4KB 后稳定。
+// 真正关键的连接结论另存一份（report，见文件末尾），不会被滚动冲掉。
+const int kSlots = 4;
+const size_t kSlotMax = 600;
+const size_t kBufMax = 450;
 
 Preferences prefs;
 bool ready = false;
@@ -59,7 +61,13 @@ void flush() {
   if (!ready || blen == 0) return;
   char key[8];
   snprintf(key, sizeof(key), "s%u", (unsigned)nextSlot);
-  prefs.putBytes(key, buf, blen);
+  size_t wrote = prefs.putBytes(key, buf, blen);
+  if (wrote == 0) {
+    // 空间不够时会返回 0。先腾掉这个槽再写一次，别让日志悄悄消失。
+    prefs.remove(key);
+    wrote = prefs.putBytes(key, buf, blen);
+    if (wrote == 0) Serial.println("[LOG] NVS 写入失败，日志可能丢失");
+  }
   nextSlot = (nextSlot + 1) % kSlots;
   if (filled < kSlots) filled++;
   blen = 0;
@@ -107,6 +115,38 @@ void dumpSerial() {
     }
   }
   Serial.println("========== 历史日志结束 ==========");
+
+  // 再把「最近一次连接报告」单独打一遍：这是判断连不上/收不到数的第一手材料
+  if (ready) {
+    size_t len = prefs.getBytesLength("rpt");
+    if (len > 0 && len <= 900) {
+      uint8_t *tmp = (uint8_t *)malloc(len + 1);
+      if (tmp) {
+        size_t got = prefs.getBytes("rpt", tmp, len);
+        tmp[got] = 0;
+        Serial.println("---------- 最近一次连接报告 ----------");
+        Serial.write(tmp, got);
+        Serial.println("--------------------------------------");
+        free(tmp);
+      }
+    }
+  }
+  Serial.println();
+}
+
+// ---------------- 连接报告（独立 key，不被滚动日志冲掉） ----------------
+void reportClear() {
+  if (!ready) return;
+  prefs.remove("rpt");
+}
+
+void reportSet(const char *text, size_t len) {
+  if (!ready || !text || len == 0) return;
+  if (len > 500) len = 500;
+  if (prefs.putBytes("rpt", text, len) == 0) {
+    prefs.remove("rpt");
+    prefs.putBytes("rpt", text, len);
+  }
 }
 
 void tick() {

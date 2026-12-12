@@ -4,6 +4,7 @@
 #include <BLEClient.h>
 #include <BLEDevice.h>
 #include <BLERemoteCharacteristic.h>
+#include <BLERemoteDescriptor.h>
 #include <BLERemoteService.h>
 #include <BLEScan.h>
 #include <string.h>
@@ -277,21 +278,22 @@ static void pushByte(uint8_t b) {
 static volatile uint32_t s_rxBytes = 0;
 static volatile uint32_t s_rxNotifyCount = 0;
 
+// 最近一个小包的内容：在 BLE 回调里不写 Flash（会拖慢/卡住协议栈），
+// 只存内存，回到连接流程里再一起写进「连接报告」。
+static char s_lastSmall[40] = {0};
+
 static void onNotify(BLERemoteCharacteristic *chr, uint8_t *data, size_t len, bool isNotify) {
   (void)chr;
   (void)isNotify;
   s_rxBytes += (uint32_t)len;
   s_rxNotifyCount++;
-  // 小包单独打出来：极空正常情况下不会发这么短的包，
+  // 小包单独记下来：极空正常情况下不会发这么短的包，
   // 收到 3 字节之类的基本都是状态/错误提示，是定位问题的关键线索。
   if (len <= 16) {
-    char hx[64];
     int n = 0;
-    for (size_t i = 0; i < len && n < (int)sizeof(hx) - 3; i++)
-      n += snprintf(hx + n, sizeof(hx) - n, "%02X", data[i]);
-    hx[n] = 0;
-    Serial.printf("[JK] 收到小包 %u 字节: %s\n", (unsigned)len, hx);
-    Logbuf::printf("RX small %u: %s", (unsigned)len, hx);
+    for (size_t i = 0; i < len && n < (int)sizeof(s_lastSmall) - 3; i++)
+      n += snprintf(s_lastSmall + n, sizeof(s_lastSmall) - n, "%02X", data[i]);
+    s_lastSmall[n] = 0;
   }
   for (size_t i = 0; i < len; i++) pushByte(data[i]);
 }
@@ -538,7 +540,43 @@ int JkBms::connectPoll() {
   return 0;
 }
 
+// ---------------- 连接报告拼装 ----------------
+// 先在内存里拼好整份文本，连接结束时一次写进 NVS。
+// （NVS 按页分配，逐行读改写很快就会把分区写满，之前日志只剩几行就是这个原因。）
+static char s_rep[420];
+static size_t s_repLen = 0;
+
+static void repReset() {
+  s_repLen = 0;
+  s_rep[0] = 0;
+}
+
+static void repAddf(const char *fmt, ...) {
+  if (s_repLen + 8 >= sizeof(s_rep)) return;
+  va_list ap;
+  va_start(ap, fmt);
+  int m = vsnprintf(s_rep + s_repLen, sizeof(s_rep) - s_repLen - 2, fmt, ap);
+  va_end(ap);
+  if (m < 0) return;
+  s_repLen += (size_t)m;
+  if (s_repLen > sizeof(s_rep) - 2) s_repLen = sizeof(s_rep) - 2;
+  s_rep[s_repLen++] = '\n';
+  s_rep[s_repLen] = 0;
+}
+
+static bool connectBlockingImpl(const char *mac, uint8_t addrType);
+
+// 统一出口：无论成功失败，都把这一轮的结论落盘
 static bool connectBlocking(const char *mac, uint8_t addrType) {
+  repReset();
+  bool ok = connectBlockingImpl(mac, addrType);
+  Logbuf::reportSet(s_rep, s_repLen);
+  return ok;
+}
+
+static bool connectBlockingImpl(const char *mac, uint8_t addrType) {
+  // 每次连接都重开一份「连接报告」：这份不会被滚动日志冲掉，是事后判断的主要依据
+  repAddf("连接 %s type=%u", mac, (unsigned)addrType);
   // 连接期间不扫描，射频时间片全给连接
   BLEScan *scan = BLEDevice::getScan();
   if (scan->isScanning()) scan->stop();
@@ -564,7 +602,7 @@ static bool connectBlocking(const char *mac, uint8_t addrType) {
     ok = s_client->connect(addr, addrType, (uint32_t)CONNECT_TIMEOUT_S * 1000UL);
     uint32_t dur = millis() - t0;
     Serial.printf("[JK] 连接尝试 type=%u 用时%ums -> %s\n", addrType, dur, ok ? "成功" : "失败");
-    Logbuf::printf("CONN try %s type=%u %ums ok=%d", mac, addrType, dur, ok);
+    repAddf("CONN try type=%u %ums ok=%d", addrType, dur, (int)ok);
   }
   if (!ok) {
     Serial.printf("[JK] 连接 %s 失败\n", mac);
@@ -583,7 +621,7 @@ static bool connectBlocking(const char *mac, uint8_t addrType) {
     uint32_t t0 = millis();
     while (millis() - t0 < 2500 && s_client->getMTU() < 100) vTaskDelay(pdMS_TO_TICKS(50));
     Serial.printf("[JK] MTU 协商：请求 %d，实际 %u\n", (int)mtuReq, (unsigned)s_client->getMTU());
-    Logbuf::printf("MTU req=%d got=%u", (int)mtuReq, (unsigned)s_client->getMTU());
+    repAddf("MTU req=%d got=%u", (int)mtuReq, (unsigned)s_client->getMTU());
   }
   vTaskDelay(pdMS_TO_TICKS(300));
 
@@ -639,17 +677,43 @@ static bool connectBlocking(const char *mac, uint8_t addrType) {
   }
   if (nCand == 0) {
     Serial.println("[JK] 这台设备没有可用的通知+写特征，拿不到数据");
-    Logbuf::printf("PROBE 没有通知+写特征");
+    repAddf("没有 通知+写 特征");
     JkBms::disconnect();
     return false;
   }
   Serial.printf("[JK] 候选数据通道 %d 个\n", nCand);
 
+  // 直接验证"通知订阅有没有真的生效"：
+  // 找到首个候选（FFE1）的 CCCD(0x2902)，写 0x0001 打开通知，再读回来核对。
+  // 这一步没生效的话，后面写多少请求都不会有一个回包。
+  if (nCand > 0) {
+    BLERemoteCharacteristic *c0 = cands[0];
+    BLERemoteDescriptor *ccd = c0->getDescriptor(BLEUUID((uint16_t)0x2902));
+    if (ccd) {
+      uint8_t on[2] = {0x01, 0x00};
+      bool w = ccd->writeValue(on, 2, true);
+      vTaskDelay(pdMS_TO_TICKS(400));
+      std::string v = ccd->readValue().c_str();
+      char hx[16] = "-";
+      if (v.size() == 2) snprintf(hx, sizeof(hx), "%02X%02X", (uint8_t)v[0], (uint8_t)v[1]);
+      else if (!v.empty()) snprintf(hx, sizeof(hx), "len%u", (unsigned)v.size());
+      Serial.printf("[JK] CCCD 写=%d 读回=%s\n", (int)w, hx);
+      repAddf("CCCD 写=%d 读回=%s", (int)w, hx);
+    } else {
+      Serial.println("[JK] FFE1 没有 CCCD(2902)，通知根本上不了");
+      repAddf("FFE1 无 CCCD");
+    }
+    // 顺便读一次这个特征：能读通就说明 GATT 通道确实可用
+    std::string rv = c0->readValue().c_str();
+    Serial.printf("[JK] 读 %s：%u 字节\n", c0->getUUID().toString().c_str(), (unsigned)rv.size());
+    repAddf("读=%u字节", (unsigned)rv.size());
+  }
+
   bool got = false;
   for (int ci = 0; ci < nCand && !got; ci++) {
     BLERemoteCharacteristic *c = cands[ci];
     Serial.printf("[JK] 候选#%d = %s\n", ci + 1, c->getUUID().toString().c_str());
-    Logbuf::printf("CAND #%d %s", ci + 1, c->getUUID().toString().c_str());
+    repAddf("CAND #%d %s", ci + 1, c->getUUID().toString().c_str());
     for (int wr = 0; wr < 2 && !got; wr++) {
       const bool withResp = (wr == 1);
       c->registerForNotify(onNotify, true, true);
@@ -658,15 +722,19 @@ static bool connectBlocking(const char *mac, uint8_t addrType) {
       s_rxBytes = 0;
       s_rxNotifyCount = 0;
       bool w1 = sendRequest(0x97, withResp);
-      vTaskDelay(pdMS_TO_TICKS(200));
+      // 极空文档写明：主机发一帧后必须等从机回应或超时(约 1 秒)才能发下一帧。
+      // 之前 200ms 就发第二帧，属于抢跑，可能被直接丢弃。
+      vTaskDelay(pdMS_TO_TICKS(1200));
       bool w2 = sendRequest(0x96, withResp);
       uint32_t t0 = millis();
-      while (millis() - t0 < 2500 && s_rxBytes == 0) vTaskDelay(pdMS_TO_TICKS(50));
+      while (millis() - t0 < 3000 && s_rxBytes == 0) vTaskDelay(pdMS_TO_TICKS(50));
       Serial.printf("[JK] 探测#%d %s 写=%d/%d 通知=%lu条 收到=%lu字节\n", ci + 1,
                     withResp ? "带响应" : "无响应", (int)w1, (int)w2,
                     (unsigned long)s_rxNotifyCount, (unsigned long)s_rxBytes);
-      Logbuf::printf("PROBE #%d %s wr=%d/%d nt=%lu rx=%lu", ci + 1, withResp ? "R" : "N", (int)w1,
-                     (int)w2, (unsigned long)s_rxNotifyCount, (unsigned long)s_rxBytes);
+      repAddf("PROBE #%d %s wr=%d/%d nt=%lu rx=%lu 小包=%s", ci + 1,
+                      withResp ? "R" : "N", (int)w1, (int)w2,
+                      (unsigned long)s_rxNotifyCount, (unsigned long)s_rxBytes,
+                      s_lastSmall[0] ? s_lastSmall : "-");
       snprintf(s_probeLine, sizeof(s_probeLine), "P%d%s w%d/%d rx%lu", ci + 1, withResp ? "R" : "N",
                (int)w1, (int)w2, (unsigned long)(s_rxBytes ? 1 : 0));
       if (s_rxBytes > 0) {
@@ -684,10 +752,10 @@ static bool connectBlocking(const char *mac, uint8_t addrType) {
   int r = (int)s_client->getRssi();
   if (got) {
     Serial.printf("[JK] 已连接 %s，RSSI %d\n", mac, r);
-    Logbuf::printf("CONN ok %s rssi=%d", mac, r);
+    repAddf("CONN ok rssi=%d", r);
   } else {
     Serial.println("[JK] 连上了但四种组合都没收到数据，见上面 PROBE 日志");
-    Logbuf::printf("CONN ok-no-data %s rssi=%d", mac, r);
+    repAddf("CONN ok 但无数据 rssi=%d", r);
   }
   return true;
 }
