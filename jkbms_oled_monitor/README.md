@@ -36,7 +36,8 @@
 
 - 20 秒长按只负责"叫出确认框"，框里默认停在 **CANCEL**，要切到 **OK** 再按 3 秒才会真的清掉连接。误按不丢配置。
 - 按住时屏幕底部有进度条（3 秒 / 20 秒两种目标），松手回零。
-- 首次上电（NVS 里没存设备）会自动扫描 8 秒，列出附近所有极空设备（按信号强弱排序），
+- 首次上电（NVS 里没存设备）会自动扫描 12 秒，列出附近所有极空设备（按信号强弱排序），
+  每行显示 **MAC 地址** 和 **dBm**。极空的广播经常不带名字（名字给的是空），所以不用名字标识。
   轻按选中、按住 3 秒确认，之后每次通电都直连这台。
 
 ## 屏幕（全中文）
@@ -51,7 +52,7 @@
 超过 4 秒没收到数据，状态栏的「实时」变「延时」，数值保留最后一帧，方便区分"断线"和"真没电"。
 
 中文是点阵字模，不是字体文件也不是图片：`src/cnfont.h` / `cnfont.cpp` 由脚本生成，
-只打包界面里实际用到的字（现在 98 个汉字，约 3KB）。
+只打包界面里实际用到的字（现在 107 个汉字，约 3.1KB）。
 
 **改了界面文字必须重新生成字模**，否则新字显示不出来：
 
@@ -72,12 +73,12 @@ pio device monitor      # 串口日志 115200
 
 生成的固件在 `C:\pio_build\jkbms_oled\esp32c3\`（本机 build_dir 在仓库外，原因见文末）。
 
-`firmware\` 里放了一份编好并上机烧过的 v0.1.2：
+`firmware\` 里放了一份编好并上机烧过的 v0.1.3：
 
 | 文件 | 用途 | 烧录地址 |
 | --- | --- | --- |
-| `jkbms_oled_monitor_v0.1.2_factory.bin` | 含 bootloader + 分区表 + app 的整片镜像，推荐用它 | `0x0` |
-| `jkbms_oled_monitor_v0.1.2.bin` | 只有 app，配已有的 bootloader/分区表 | `0x10000` |
+| `jkbms_oled_monitor_v0.1.3_factory.bin` | 含 bootloader + 分区表 + app 的整片镜像，推荐用它 | `0x0` |
+| `jkbms_oled_monitor_v0.1.3.bin` | 只有 app，配已有的 bootloader/分区表 | `0x10000` |
 
 接线图、使用流程、常见问题在 **`docs\接线与使用说明.md`**（图：`docs\接线图.png`）。
 
@@ -86,7 +87,7 @@ SuperMini 刷法（按住 BOOT 再插 USB 进下载模式）：
 ```powershell
 pio run -e esp32c3 -t upload --upload-port COM5   # 一条命令搞定编译+烧录
 # 或者不装 PlatformIO，用 esptool：
-python -m esptool --chip esp32c3 -p COM5 -b 460800 write_flash 0x0 firmware\jkbms_oled_monitor_v0.1.2_factory.bin
+python -m esptool --chip esp32c3 -p COM5 -b 460800 write_flash 0x0 firmware\jkbms_oled_monitor_v0.1.3_factory.bin
 ```
 
 首次编译会下载 RISC-V 工具链（673MB）和 RISC-V gdb（45MB），之后是增量编译。

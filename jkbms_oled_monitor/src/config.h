@@ -1,7 +1,7 @@
 #pragma once
 
 // ======== 版本 ========
-#define FW_VERSION "0.1.2"
+#define FW_VERSION "0.1.3"
 
 // ======== 引脚 ========
 // 屏幕排针顺序 GND / VCC / SCL / SDA，按顺序接
@@ -23,7 +23,8 @@
 #define BTN_HOLD20_MS     20000
 
 // ======== 时序 ========
-#define SCAN_SECONDS       8      // 首次扫描时长
+#define SCAN_SECONDS       12     // 首次扫描时长（广播间隔长的机型需要多等几秒）
+#define RSSI_WEAK_DBM      (-85)  // 低于这个值判为信号弱，界面上提示靠近
 #define UI_REFRESH_MS      200    // 屏幕刷新 5Hz
 #define POLL_INTERVAL_MS   1000   // 每秒向保护板要一次实时数据
 #define DEVINFO_INTERVAL_MS 60000 // 每分钟要一次设备信息

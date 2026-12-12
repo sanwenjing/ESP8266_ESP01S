@@ -20,8 +20,8 @@ void splash(const char *target);
 void scanning();
 void list(const ScanItem *items, int count, int sel);
 void noDevice();
-void connecting(const char *name, int attempt);
-void retry(const char *name, int attempt, int inSec);
+void connecting(const char *mac, int attempt);
+void retry(const char *mac, int attempt, int inSec, bool weak);
 void message(const char *l1, const char *l2);
 void main(int screen, int cellScreens, const UiCtx &ctx);
 }  // namespace Ui

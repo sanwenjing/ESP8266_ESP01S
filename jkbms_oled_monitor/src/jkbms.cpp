@@ -302,34 +302,43 @@ class ScanCb : public NimBLEScanCallbacks {
     if (!isJK) return;
 
     std::string mac = dev->getAddress().toString();
+    int8_t rssi = (int8_t)dev->getRSSI();
     for (int i = 0; i < s_itemCount; i++) {
-      if (mac == s_items[i].mac) return;  // 去重
+      if (mac == s_items[i].mac) {  // 同一台的后续广播：只更新信号，不重复入表
+        if (rssi > s_items[i].rssi) s_items[i].rssi = rssi;
+        if (s_items[i].name[0] == 0 && !name.empty()) {
+          strncpy(s_items[i].name, name.c_str(), sizeof(s_items[i].name) - 1);
+        }
+        return;
+      }
     }
     if (s_itemCount >= MAX_SCAN_ITEMS) return;
 
     ScanItem &it = s_items[s_itemCount];
     memset(&it, 0, sizeof(it));
-    strncpy(it.name, name.empty() ? "(noname)" : name.c_str(), sizeof(it.name) - 1);
+    strncpy(it.name, name.c_str(), sizeof(it.name) - 1);
     strncpy(it.mac, mac.c_str(), sizeof(it.mac) - 1);
-    it.rssi = dev->getRSSI();
+    it.rssi = rssi;
     it.type = dev->getAddress().getType();
     s_itemCount++;
-
-    // 按信号强度插入排序（强在前）
-    for (int i = s_itemCount - 1; i > 0; i--) {
-      if (s_items[i].rssi > s_items[i - 1].rssi) {
-        ScanItem t = s_items[i];
-        s_items[i] = s_items[i - 1];
-        s_items[i - 1] = t;
-      } else {
-        break;
-      }
-    }
-    Serial.printf("[SCAN] %s  %s  %d dBm\n", it.name, it.mac, it.rssi);
   }
 };
 
 static ScanCb s_scanCb;
+
+// 扫描结束后按信号强度排序（强在前）。
+// 扫描期间不打串口：每打印一次都会阻塞几毫秒，容易丢掉后续广播包。
+static void sortItems() {
+  for (int i = 1; i < s_itemCount; i++) {
+    ScanItem key = s_items[i];
+    int j = i - 1;
+    while (j >= 0 && s_items[j].rssi < key.rssi) {
+      s_items[j + 1] = s_items[j];
+      j--;
+    }
+    s_items[j + 1] = key;
+  }
+}
 
 // ---------------- 对外接口 ----------------
 void JkBms::begin() {
@@ -339,6 +348,7 @@ void JkBms::begin() {
 }
 
 bool JkBms::connectTo(const char *mac, uint8_t addrType) {
+  NimBLEDevice::getScan()->stop();  // 连接期间不扫描，射频时间片全给连接
   disconnect();
   vTaskDelay(pdMS_TO_TICKS(100));
   s_len = 0;
@@ -410,16 +420,24 @@ int8_t JkBms::rssi() { return s_client ? s_client->getRssi() : 0; }
 
 void JkBms::scanStart(int seconds) {
   NimBLEScan *scan = NimBLEDevice::getScan();
+  scan->stop();  // 上一次扫描可能还没彻底停，先停干净
   s_itemCount = 0;
   scan->clearResults();
   scan->setScanCallbacks(&s_scanCb, false);
-  scan->setActiveScan(true);
+  scan->setActiveScan(true);  // 主动扫描：多要一次 scan response，能拿到名字和更稳的信号
   scan->setInterval(100);
-  scan->setWindow(99);
+  scan->setWindow(100);  // 窗口=间隔，接近 100% 占空比，尽量不漏广播
   Serial.printf("[SCAN] 开始扫描 %ds\n", seconds);
   scan->start(seconds, false);  // 阻塞到扫描结束
+  scan->stop();
   scan->clearResults();
+  sortItems();
   Serial.printf("[SCAN] 结束，共 %d 个极空设备\n", s_itemCount);
+  for (int i = 0; i < s_itemCount; i++) {
+    Serial.printf("[SCAN] #%d %s  %s  %d dBm%s\n", i + 1, s_items[i].mac,
+                  s_items[i].name[0] ? s_items[i].name : "-", s_items[i].rssi,
+                  s_items[i].rssi <= RSSI_WEAK_DBM ? " (弱)" : "");
+  }
 }
 
 void JkBms::scanClear() { s_itemCount = 0; }

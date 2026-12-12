@@ -143,7 +143,14 @@ void Ui::splash(const char *target) {
   char b[40];
   snprintf(b, sizeof(b), "v%s", FW_VERSION);
   txtC(L2, b);
-  snprintf(b, sizeof(b), "目标 %s", target && target[0] ? target : "未设置");
+  if (target && target[0]) {
+    // 只显示 MAC 末段（22:33:44:55），整串太长且前后都一样
+    size_t n = strlen(target);
+    const char *p = (n > 11) ? target + n - 11 : target;
+    snprintf(b, sizeof(b), "目标 %s", p);
+  } else {
+    snprintf(b, sizeof(b), "目标 未设置");
+  }
   txtC(L3, b);
   u8g2.sendBuffer();
 }
@@ -177,9 +184,12 @@ void Ui::list(const ScanItem *items, int count, int sel) {
       u8g2.drawBox(0, y - 1, 128, 16);
       u8g2.setDrawColor(0);
     }
-    txtB(2, y, it.name);
+    // 名字常常是空的（极空的广播不一定带名字），一律显示 MAC，用户能对上手机 App
+    u8g2.setFont(F_NUM);
+    int base = y + 13;
+    u8g2.drawStr(1, base, it.mac);
     snprintf(b, sizeof(b), "%d", it.rssi);
-    txtR(125, y, b);
+    u8g2.drawStr(128 - 6 * (int)strlen(b), base, b);
     u8g2.setDrawColor(1);
   }
   u8g2.sendBuffer();
@@ -193,25 +203,27 @@ void Ui::noDevice() {
   u8g2.sendBuffer();
 }
 
-void Ui::connecting(const char *name, int attempt) {
+void Ui::connecting(const char *mac, int attempt) {
   u8g2.clearBuffer();
   txtC(L1, "正在连接");
+  txtC(L2, mac && mac[0] ? mac : "-");
   char b[32];
-  snprintf(b, sizeof(b), "%s", name && name[0] ? name : "-");
-  txtC(L2, b);
   snprintf(b, sizeof(b), "第%d次", attempt);
   txtC(L3, b);
   u8g2.sendBuffer();
 }
 
-void Ui::retry(const char *name, int attempt, int inSec) {
+void Ui::retry(const char *mac, int attempt, int inSec, bool weak) {
   u8g2.clearBuffer();
   txtC(L1, "连不上");
-  char b[40];
-  snprintf(b, sizeof(b), "%s", name && name[0] ? name : "-");
-  txtC(L2, b);
-  snprintf(b, sizeof(b), "%d秒后重试", inSec < 0 ? 0 : inSec);
-  txtC(L3, b);
+  txtC(L2, mac && mac[0] ? mac : "-");
+  if (weak) {
+    txtC(L3, "信号弱 靠近点");
+  } else {
+    char b[32];
+    snprintf(b, sizeof(b), "%d秒后重试", inSec < 0 ? 0 : inSec);
+    txtC(L3, b);
+  }
   (void)attempt;
   u8g2.sendBuffer();
 }

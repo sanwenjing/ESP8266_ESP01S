@@ -21,6 +21,7 @@ static char g_mac[20] = {0};
 static char g_name[28] = {0};
 static uint8_t g_type = 0;
 static bool g_hasTarget = false;
+static bool g_lastWeak = false;  // 上次选中/连接时的信号是否偏弱
 
 static int g_listSel = 0;
 static int g_screen = 0;
@@ -102,7 +103,7 @@ static void doConnect() {
     startScan();
     return;
   }
-  Ui::connecting(g_name, g_attempt + 1);
+  Ui::connecting(g_mac, g_attempt + 1);
   if (JkBms::connectTo(g_mac, g_type)) {
     enterRun();
   } else {
@@ -120,6 +121,7 @@ static void applyResetConfirm() {
   g_dlgConfirm = false;
   g_retryDelay = RECONNECT_MIN_MS;
   g_attempt = 0;
+  g_lastWeak = false;
   Ui::message("已清除连接", "正在重新搜索");
   delay(600);
   startScan();
@@ -164,6 +166,7 @@ static void onHold3() {
     strncpy(g_mac, it->mac, sizeof(g_mac) - 1);
     strncpy(g_name, it->name, sizeof(g_name) - 1);
     g_type = it->type;
+    g_lastWeak = (it->rssi <= RSSI_WEAK_DBM);
     Settings::save(g_mac, g_name, g_type);
     g_hasTarget = true;
     g_attempt = 0;
@@ -252,7 +255,7 @@ static void render() {
       }
       break;
     case ST_RETRY:
-      Ui::retry(g_name, g_attempt, ctx.retryInS);
+      Ui::retry(g_mac, g_attempt, ctx.retryInS, g_lastWeak);
       break;
     case ST_RUN:
       Ui::main(g_screen, g_cellScreens, ctx);
@@ -280,7 +283,7 @@ void setup() {
     Serial.println("[APP] no saved target, will scan");
   }
 
-  Ui::splash(g_hasTarget ? g_name : "none");
+  Ui::splash(g_hasTarget ? g_mac : nullptr);
   setState(ST_SPLASH);
 }
 
