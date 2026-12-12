@@ -340,7 +340,7 @@ void loop() {
       break;
 
     case ST_LIST:
-      if (JkBms::scanCount() == 0 && (int32_t)(millis() - g_retryAt) >= 0) startScan();
+      // 扫不到时不再自动重扫：停在结果页等用户轻按，避免屏幕大部分时间都停在扫描页
       break;
 
     default:

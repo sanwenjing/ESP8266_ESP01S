@@ -162,7 +162,7 @@ void Ui::scanning(int secLeft, int found) {
   txtC(L1, b);
   snprintf(b, sizeof(b), "已发现 %d台", found);
   txtC(L2, b);
-  txtC(L3, "请让板子通电");
+  txtC(L3, "请给保护板通电");
   u8g2.sendBuffer();
 }
 
