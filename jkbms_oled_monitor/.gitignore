@@ -1,0 +1,4 @@
+.pio/
+.ref/
+.vscode/
+*.bak.*

@@ -1,0 +1,465 @@
+#include "jkbms.h"
+
+#include <NimBLEDevice.h>
+#include <string.h>
+
+#include "config.h"
+
+// ---------------- 内部状态 ----------------
+static NimBLEClient *s_client = nullptr;
+static NimBLERemoteCharacteristic *s_chr = nullptr;
+
+static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
+static BmsData s_data;
+static BmsDeviceInfo s_info;
+static uint32_t s_frames = 0;
+static uint32_t s_ferr = 0;
+static uint32_t s_lastFrameMs = 0;
+static uint32_t s_lastReqMs = 0;
+static uint32_t s_lastDevReqMs = 0;
+static bool s_warnedShift = false;
+
+static uint8_t s_buf[FRAME_LEN];
+static size_t s_len = 0;
+
+static ScanItem s_items[MAX_SCAN_ITEMS];
+static int s_itemCount = 0;
+
+// ---------------- 小工具 ----------------
+static inline uint16_t rd16(const uint8_t *p) {
+  return (uint16_t)p[0] | ((uint16_t)p[1] << 8);
+}
+static inline uint32_t rd32(const uint8_t *p) {
+  return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+static inline int32_t rdi32(const uint8_t *p) { return (int32_t)rd32(p); }
+
+static void copyAscii(const uint8_t *src, int len, char *dst, size_t dstLen) {
+  int n = 0;
+  for (int i = 0; i < len && n < (int)dstLen - 1; i++) {
+    uint8_t c = src[i];
+    if (c >= 0x20 && c < 0x7F) {
+      dst[n++] = (char)c;
+    } else if (c == 0) {
+      break;
+    }
+  }
+  dst[n] = 0;
+  // 去掉尾部空格
+  while (n > 0 && dst[n - 1] == ' ') dst[--n] = 0;
+}
+
+static bool isAsciiRun(const uint8_t *p, int len) {
+  int printable = 0;
+  for (int i = 0; i < len; i++) {
+    if (p[i] >= 0x20 && p[i] < 0x7F) printable++;
+  }
+  return printable >= len * 3 / 4;
+}
+
+// ---------------- 帧内偏移 ----------------
+// 极空 JK02 实时帧（byte[4]=0x02）是定长 300 字节，各字段位置固定。
+// 24 串机型用 24 个单体槽位；32 串机型（byte[4]=0x03）单体区多 16 字节，
+// 后面的字段整体后移 16。下面这组基准值来自 24 槽布局，如与你板子固件不符，
+// 只需改 makeLayout() 里的数字（串口日志会打印原始帧，能直接对出来）。
+struct Layout {
+  int cells;
+  int avg, delta, maxc, minc, res, tv, pw, cur;
+  int t1, t2, tmos, warn, bcur, bact, soc;
+  int capr, capn, cyc, cycc, mchg, mdsg, balact;
+};
+
+static Layout makeLayout(int shift, int cells) {
+  Layout l;
+  l.cells = cells;
+  l.avg = 58 + shift;
+  l.delta = 60 + shift;
+  l.maxc = 62 + shift;
+  l.minc = 63 + shift;
+  l.res = 64 + shift;
+  l.tv = 118 + shift;
+  l.pw = 122 + shift;
+  l.cur = 126 + shift;
+  l.t1 = 130 + shift;
+  l.t2 = 132 + shift;
+  l.tmos = 134 + shift;
+  l.warn = 136 + shift;
+  l.bcur = 138 + shift;
+  l.bact = 140 + shift;
+  l.soc = 141 + shift;
+  l.capr = 142 + shift;
+  l.capn = 146 + shift;
+  l.cyc = 150 + shift;
+  l.cycc = 154 + shift;
+  l.mchg = 166 + shift;
+  l.mdsg = 167 + shift;
+  l.balact = 191 + shift;
+  return l;
+}
+
+// ---------------- 解析 ----------------
+static void parseCell(const uint8_t *f, const Layout &l, BmsData &d) {
+  d.cellCount = 0;
+  for (int i = 0; i < l.cells && i < MAX_CELLS; i++) {
+    uint16_t mv = rd16(f + 6 + i * 2);
+    d.cellMv[i] = mv;
+    if (mv > 300 && mv < 5000) d.cellCount = i + 1;
+  }
+  for (int i = d.cellCount; i < MAX_CELLS; i++) d.cellMv[i] = 0;
+
+  uint32_t sum = 0;
+  uint16_t mn = 0xFFFF, mx = 0;
+  uint8_t mnNo = 0, mxNo = 0;
+  for (int i = 0; i < d.cellCount; i++) {
+    uint16_t v = d.cellMv[i];
+    sum += v;
+    if (v < mn) {
+      mn = v;
+      mnNo = i + 1;
+    }
+    if (v > mx) {
+      mx = v;
+      mxNo = i + 1;
+    }
+  }
+  d.packVoltage = sum / 1000.0f;
+  d.avgMv = d.cellCount ? (uint16_t)(sum / d.cellCount) : 0;
+  d.deltaMv = (d.cellCount > 1) ? (uint16_t)(mx - mn) : 0;
+  d.minCellNo = mnNo;
+  d.maxCellNo = mxNo;
+
+  d.rawTotalVoltage = rd16(f + l.tv) * 0.001f;
+  // 有些固件总压是 0.01V 一格，用单体求和反推一次
+  if (d.packVoltage > 1.0f && d.rawTotalVoltage < d.packVoltage * 0.5f) {
+    d.rawTotalVoltage = rd16(f + l.tv) * 0.01f;
+  }
+
+  d.currentA = rdi32(f + l.cur) / 1000.0f;
+  d.t1 = rd16(f + l.t1) / 10.0f;
+  d.t2 = rd16(f + l.t2) / 10.0f;
+  d.tMos = rd16(f + l.tmos) / 10.0f;
+  d.warn = rd16(f + l.warn);
+  d.balCurrentA = (int16_t)rd16(f + l.bcur) / 1000.0f;
+  d.balActive = f[l.balact] != 0;
+
+  uint8_t soc = f[l.soc];
+  if (soc > 100) {
+    // 偏移不对的典型症状：随手兜底，同时串口报警
+    if (!s_warnedShift) {
+      s_warnedShift = true;
+      Serial.printf("[JK] WARN soc=%u 超出 0..100，字段偏移可能不匹配本机固件\n", soc);
+    }
+    soc = 100;
+  }
+  d.soc = soc;
+
+  d.capRemainAh = rd32(f + l.capr) / 1000.0f;
+  d.capNominalAh = rd32(f + l.capn) / 1000.0f;
+  d.cycles = rd32(f + l.cyc);
+  d.cycleCapAh = rd32(f + l.cycc) / 1000.0f;
+  d.mosCharge = f[l.mchg] != 0;
+  d.mosDischarge = f[l.mdsg] != 0;
+  d.valid = d.cellCount > 0;
+}
+
+static void parseDevice(const uint8_t *f, BmsDeviceInfo &o) {
+  copyAscii(f + 6, 16, o.vendor, sizeof(o.vendor));
+  copyAscii(f + 22, 8, o.hw, sizeof(o.hw));
+  copyAscii(f + 30, 8, o.sw, sizeof(o.sw));
+  o.uptimeS = rd32(f + 38);
+  copyAscii(f + 78, 8, o.mfg, sizeof(o.mfg));
+  o.valid = true;
+}
+
+static void dumpFrame(const uint8_t *f, uint32_t idx) {
+#if DUMP_FRAMES
+  Serial.printf("[JK] ---- frame #%u type=0x%02X ----\n", idx, f[4]);
+  for (int i = 0; i < FRAME_LEN; i++) {
+    Serial.printf("%02X ", f[i]);
+    if ((i & 31) == 31) Serial.println();
+  }
+  if (FRAME_LEN & 31) Serial.println();
+#endif
+}
+
+static void handleFrame(const uint8_t *f) {
+  uint8_t crc = 0;
+  for (int i = 0; i < FRAME_LEN - 1; i++) crc += f[i];
+  if (crc != f[FRAME_LEN - 1]) {
+    s_ferr++;
+    return;
+  }
+
+  const uint8_t type = f[4];
+  if (type == 0x02 || type == 0x03) {
+    const bool isDevice = (type == 0x03) && isAsciiRun(f + 6, 8);
+    BmsData d;
+    if (isDevice) {
+      BmsDeviceInfo info = s_info;
+      parseDevice(f, info);
+      portENTER_CRITICAL(&s_mux);
+      s_info = info;
+      portEXIT_CRITICAL(&s_mux);
+      Serial.printf("[JK] dev vendor=%s hw=%s sw=%s up=%us\n", info.vendor, info.hw, info.sw,
+                    (unsigned)info.uptimeS);
+    } else {
+      Layout l = (type == 0x03) ? makeLayout(16, 32) : makeLayout(0, 24);
+      d.infoType = type;
+      parseCell(f, l, d);
+      portENTER_CRITICAL(&s_mux);
+      s_data = d;
+      portEXIT_CRITICAL(&s_mux);
+      Serial.printf("[JK] cells=%u soc=%u%% U=%.2fV(raw %.2f) I=%+.2fA d=%umV T=%.1f/%.1f/%.1f\n",
+                    (unsigned)d.cellCount, d.soc, d.packVoltage, d.rawTotalVoltage, d.currentA,
+                    (unsigned)d.deltaMv, d.t1, d.t2, d.tMos);
+    }
+  }
+
+  s_frames++;
+  s_lastFrameMs = millis();
+  if (s_frames <= 3 || s_frames % 20 == 0) dumpFrame(f, s_frames);
+}
+
+static void pushByte(uint8_t b) {
+  if (s_len < 4) {
+    if (s_len == 0) {
+      if (b == 0x55) s_buf[s_len++] = b;
+      return;
+    }
+    if (s_len == 1) {
+      if (b == 0xAA) {
+        s_buf[s_len++] = b;
+      } else {
+        s_len = (b == 0x55) ? 1 : 0;
+        if (s_len) s_buf[0] = 0x55;
+      }
+      return;
+    }
+    if (s_len == 2) {
+      if (b == 0xEB) {
+        s_buf[s_len++] = b;
+      } else {
+        s_len = (b == 0x55) ? 1 : 0;
+        if (s_len) s_buf[0] = 0x55;
+      }
+      return;
+    }
+    if (s_len == 3) {
+      if (b == 0x90) {
+        s_buf[s_len++] = b;
+      } else {
+        s_len = (b == 0x55) ? 1 : 0;
+        if (s_len) s_buf[0] = 0x55;
+      }
+      return;
+    }
+  }
+  s_buf[s_len++] = b;
+  if (s_len >= FRAME_LEN) {
+    handleFrame(s_buf);
+    s_len = 0;
+  }
+}
+
+static void onNotify(NimBLERemoteCharacteristic *chr, uint8_t *data, size_t len, bool isNotify) {
+  (void)chr;
+  (void)isNotify;
+  for (size_t i = 0; i < len; i++) pushByte(data[i]);
+}
+
+// ---------------- 请求帧 ----------------
+// 20 字节：AA 55 90 EB <cmd> 00 ... 00 <checksum>
+// cmd: 0x96 实时数据（同时当心跳），0x97 设备信息
+static bool sendRequest(uint8_t cmd) {
+  if (!s_chr) return false;
+  uint8_t f[20] = {0};
+  f[0] = 0xAA;
+  f[1] = 0x55;
+  f[2] = 0x90;
+  f[3] = 0xEB;
+  f[4] = cmd;
+  f[5] = 0x00;
+  uint8_t crc = 0;
+  for (int i = 0; i < 19; i++) crc += f[i];
+  f[19] = crc;
+  s_lastReqMs = millis();
+  return s_chr->writeValue(f, sizeof(f), false);
+}
+
+// ---------------- 扫描 ----------------
+class ScanCb : public NimBLEAdvertisedDeviceCallbacks {
+  void onResult(NimBLEAdvertisedDevice *dev) override {
+    std::string name = dev->haveName() ? dev->getName() : std::string();
+
+    bool isJK = (name.rfind("JK", 0) == 0) || (name.rfind("jk", 0) == 0);
+    if (!isJK && dev->haveManufacturerData()) {
+      std::string md = dev->getManufacturerData();
+      if (md.size() >= 2 && (uint8_t)md[0] == 0x4A && (uint8_t)md[1] == 0x4B) isJK = true;
+    }
+    if (!isJK) {
+      isJK = dev->isAdvertisingService(NimBLEUUID((uint16_t)0xFFE0));
+    }
+    if (!isJK) return;
+
+    std::string mac = dev->getAddress().toString();
+    for (int i = 0; i < s_itemCount; i++) {
+      if (mac == s_items[i].mac) return;  // 去重
+    }
+    if (s_itemCount >= MAX_SCAN_ITEMS) return;
+
+    ScanItem &it = s_items[s_itemCount];
+    memset(&it, 0, sizeof(it));
+    strncpy(it.name, name.empty() ? "(noname)" : name.c_str(), sizeof(it.name) - 1);
+    strncpy(it.mac, mac.c_str(), sizeof(it.mac) - 1);
+    it.rssi = dev->getRSSI();
+    it.type = dev->getAddress().getType();
+    s_itemCount++;
+
+    // 按信号强度插入排序（强在前）
+    for (int i = s_itemCount - 1; i > 0; i--) {
+      if (s_items[i].rssi > s_items[i - 1].rssi) {
+        ScanItem t = s_items[i];
+        s_items[i] = s_items[i - 1];
+        s_items[i - 1] = t;
+      } else {
+        break;
+      }
+    }
+    Serial.printf("[SCAN] %s  %s  %d dBm\n", it.name, it.mac, it.rssi);
+  }
+};
+
+static ScanCb s_scanCb;
+
+// ---------------- 对外接口 ----------------
+void JkBms::begin() {
+  NimBLEDevice::init("JK-OLED");
+  NimBLEDevice::setPower(ESP_PWR_LVL_P9);
+  NimBLEDevice::setMTU(247);
+}
+
+bool JkBms::connectTo(const char *mac, uint8_t addrType) {
+  disconnect();
+  vTaskDelay(pdMS_TO_TICKS(100));
+  s_len = 0;
+
+  s_client = NimBLEDevice::createClient();
+  if (!s_client) return false;
+  s_client->setConnectTimeout(6);
+
+  bool ok = false;
+  NimBLEAddress a1(std::string(mac), addrType);
+  ok = s_client->connect(a1);
+  if (!ok) {
+    uint8_t alt = (addrType == BLE_ADDR_PUBLIC) ? BLE_ADDR_RANDOM : BLE_ADDR_PUBLIC;
+    NimBLEAddress a2(std::string(mac), alt);
+    ok = s_client->connect(a2);
+    if (ok) Serial.printf("[JK] 用地址类型 %u 连上了\n", alt);
+  }
+  if (!ok) {
+    Serial.printf("[JK] 连接 %s 失败\n", mac);
+    disconnect();
+    return false;
+  }
+
+  NimBLERemoteService *svc = s_client->getService(NimBLEUUID((uint16_t)0xFFE0));
+  if (!svc) svc = s_client->getService(NimBLEUUID("0000ffe0-0000-1000-8000-00805f9b34fb"));
+  if (!svc) {
+    Serial.println("[JK] 没找到 FFE0 服务");
+    disconnect();
+    return false;
+  }
+
+  NimBLERemoteCharacteristic *ch = svc->getCharacteristic(NimBLEUUID((uint16_t)0xFFE1));
+  if (!ch) ch = svc->getCharacteristic(NimBLEUUID("0000ffe1-0000-1000-8000-00805f9b34fb"));
+  if (!ch) {
+    Serial.println("[JK] 没找到 FFE1 特征");
+    disconnect();
+    return false;
+  }
+
+  if (!ch->subscribe(true, onNotify)) {
+    Serial.println("[JK] 订阅通知失败");
+    disconnect();
+    return false;
+  }
+  s_chr = ch;
+
+  sendRequest(0x97);
+  vTaskDelay(pdMS_TO_TICKS(150));
+  sendRequest(0x96);
+  s_lastDevReqMs = millis();
+
+  Serial.printf("[JK] 已连接 %s，RSSI %d\n", mac, (int)s_client->getRssi());
+  return true;
+}
+
+void JkBms::disconnect() {
+  s_chr = nullptr;
+  if (s_client) {
+    if (s_client->isConnected()) s_client->disconnect();
+    NimBLEDevice::deleteClient(s_client);
+    s_client = nullptr;
+  }
+  s_len = 0;
+}
+
+bool JkBms::isConnected() { return s_client && s_client->isConnected(); }
+
+int8_t JkBms::rssi() { return s_client ? s_client->getRssi() : 0; }
+
+void JkBms::scanStart(int seconds) {
+  NimBLEScan *scan = NimBLEDevice::getScan();
+  s_itemCount = 0;
+  scan->clearResults();
+  scan->setAdvertisedDeviceCallbacks(&s_scanCb, false);
+  scan->setActiveScan(true);
+  scan->setInterval(100);
+  scan->setWindow(99);
+  Serial.printf("[SCAN] 开始扫描 %ds\n", seconds);
+  scan->start(seconds, false);  // 阻塞到扫描结束
+  scan->clearResults();
+  Serial.printf("[SCAN] 结束，共 %d 个极空设备\n", s_itemCount);
+}
+
+void JkBms::scanClear() { s_itemCount = 0; }
+int JkBms::scanCount() { return s_itemCount; }
+const ScanItem *JkBms::scanItem(int idx) {
+  if (idx < 0 || idx >= s_itemCount) return nullptr;
+  return &s_items[idx];
+}
+
+BmsData JkBms::snapshot() {
+  BmsData d;
+  portENTER_CRITICAL(&s_mux);
+  d = s_data;
+  portEXIT_CRITICAL(&s_mux);
+  return d;
+}
+
+BmsDeviceInfo JkBms::deviceInfo() {
+  BmsDeviceInfo i;
+  portENTER_CRITICAL(&s_mux);
+  i = s_info;
+  portEXIT_CRITICAL(&s_mux);
+  return i;
+}
+
+uint32_t JkBms::frameCount() { return s_frames; }
+uint32_t JkBms::frameErrorCount() { return s_ferr; }
+uint32_t JkBms::lastFrameAgeMs() {
+  if (s_lastFrameMs == 0) return 0xFFFFFFFF;
+  return millis() - s_lastFrameMs;
+}
+
+void JkBms::loop() {
+  if (!s_client) return;
+  if (!s_client->isConnected()) return;
+
+  uint32_t now = millis();
+  if (now - s_lastReqMs >= POLL_INTERVAL_MS) sendRequest(0x96);
+  if (now - s_lastDevReqMs >= DEVINFO_INTERVAL_MS) {
+    sendRequest(0x97);
+    s_lastDevReqMs = now;
+  }
+}

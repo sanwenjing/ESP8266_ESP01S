@@ -1,0 +1,327 @@
+// 极空（JK-BMS）蓝牙显示屏
+// ESP32-C3 SuperMini + 0.96/1.3 寸 I2C OLED
+//
+// 按键（GPIO5 对地，内部上拉）：
+//   轻按        -> 已连接时切屏；列表里选下一项；对话框里切换选项
+//   按住 3 秒   -> 列表里确认选中；对话框里执行当前选项
+//   按住 20 秒  -> 已连接时叫出"重置连接"确认框（默认停在 CANCEL）
+#include <Arduino.h>
+
+#include "config.h"
+#include "jkbms.h"
+#include "settings.h"
+#include "ui.h"
+
+enum AppState : uint8_t { ST_SPLASH, ST_SCAN, ST_LIST, ST_RUN, ST_RETRY };
+
+static AppState st = ST_SPLASH;
+static uint32_t stSince = 0;
+
+static char g_mac[20] = {0};
+static char g_name[28] = {0};
+static uint8_t g_type = 0;
+static bool g_hasTarget = false;
+
+static int g_listSel = 0;
+static int g_screen = 0;
+static int g_cellScreens = 1;
+
+static bool g_dlgOpen = false;
+static bool g_dlgConfirm = false;
+
+static uint32_t g_retryDelay = RECONNECT_MIN_MS;
+static uint32_t g_retryAt = 0;
+static int g_attempt = 0;
+
+// ---- 按键状态 ----
+static bool btnStable = false;
+static bool btnRawLast = false;
+static uint32_t btnRawSince = 0;
+static uint32_t btnDownAt = 0;
+static bool btnIsDown = false;
+static bool hold3Done = false;
+static bool hold20Done = false;
+
+static void setState(AppState s) {
+  st = s;
+  stSince = millis();
+}
+
+static uint32_t holdTargetMs() {
+  if (g_dlgOpen) return BTN_HOLD3_MS;
+  if (st == ST_LIST && JkBms::scanCount() > 0) return BTN_HOLD3_MS;
+  if (st == ST_RUN) return BTN_HOLD20_MS;
+  return 0;
+}
+
+static uint32_t heldMs() { return btnIsDown ? (millis() - btnDownAt) : 0; }
+
+// ---------------- 状态迁移 ----------------
+static void startScan();
+static void doConnect();
+
+static void enterRun() {
+  g_retryDelay = RECONNECT_MIN_MS;
+  g_attempt = 0;
+  g_dlgOpen = false;
+  setState(ST_RUN);
+  Serial.println("[APP] connected -> RUN");
+}
+
+static void enterRetry() {
+  JkBms::disconnect();
+  g_attempt++;
+  setState(ST_RETRY);
+  g_retryAt = millis() + g_retryDelay;
+  Serial.printf("[APP] retry #%d in %lums\n", g_attempt, (unsigned long)g_retryDelay);
+  if (g_retryDelay < RECONNECT_MAX_MS) {
+    g_retryDelay *= 2;
+    if (g_retryDelay > RECONNECT_MAX_MS) g_retryDelay = RECONNECT_MAX_MS;
+  }
+}
+
+static void startScan() {
+  Ui::scanning();
+  JkBms::disconnect();
+  JkBms::scanStart(SCAN_SECONDS);
+  g_listSel = 0;
+  setState(ST_LIST);
+  g_retryAt = millis() + 5000;
+  g_hasTarget = false;
+  g_mac[0] = 0;
+  g_name[0] = 0;
+  if (JkBms::scanCount() == 0) {
+    Ui::noDevice();
+  } else {
+    Ui::list(JkBms::scanItem(0), JkBms::scanCount(), 0);
+  }
+}
+
+static void doConnect() {
+  if (!g_mac[0]) {
+    startScan();
+    return;
+  }
+  Ui::connecting(g_name, g_attempt + 1);
+  if (JkBms::connectTo(g_mac, g_type)) {
+    enterRun();
+  } else {
+    enterRetry();
+  }
+}
+
+static void applyResetConfirm() {
+  Serial.println("[APP] reset saved link");
+  Settings::clear();
+  g_hasTarget = false;
+  g_mac[0] = 0;
+  g_name[0] = 0;
+  g_dlgOpen = false;
+  g_dlgConfirm = false;
+  g_retryDelay = RECONNECT_MIN_MS;
+  g_attempt = 0;
+  Ui::message("LINK CLEARED", "scanning...");
+  delay(600);
+  startScan();
+}
+
+// ---------------- 按键 ----------------
+static void onShortPress() {
+  if (g_dlgOpen) {
+    g_dlgConfirm = !g_dlgConfirm;
+    return;
+  }
+  switch (st) {
+    case ST_LIST:
+      if (JkBms::scanCount() == 0) {
+        startScan();
+      } else {
+        g_listSel = (g_listSel + 1) % JkBms::scanCount();
+        Ui::list(JkBms::scanItem(0), JkBms::scanCount(), g_listSel);
+      }
+      break;
+    case ST_RUN:
+      g_screen = (g_screen + 1) % (g_cellScreens + 3);
+      break;
+    default:
+      break;
+  }
+}
+
+static void onHold3() {
+  if (g_dlgOpen) {
+    if (g_dlgConfirm) {
+      applyResetConfirm();
+    } else {
+      g_dlgOpen = false;
+      g_dlgConfirm = false;
+    }
+    return;
+  }
+  if (st == ST_LIST && JkBms::scanCount() > 0) {
+    const ScanItem *it = JkBms::scanItem(g_listSel);
+    if (!it) return;
+    strncpy(g_mac, it->mac, sizeof(g_mac) - 1);
+    strncpy(g_name, it->name, sizeof(g_name) - 1);
+    g_type = it->type;
+    Settings::save(g_mac, g_name, g_type);
+    g_hasTarget = true;
+    g_attempt = 0;
+    g_retryDelay = RECONNECT_MIN_MS;
+    Serial.printf("[APP] select %s (%s) type=%u\n", g_name, g_mac, g_type);
+    doConnect();
+  }
+}
+
+static void onHold20() {
+  if (st == ST_RUN) {
+    g_dlgOpen = true;
+    g_dlgConfirm = false;
+    Serial.println("[APP] open reset dialog");
+  }
+}
+
+static void pollButton() {
+  bool raw = (digitalRead(PIN_BUTTON) == LOW);
+  uint32_t now = millis();
+
+  if (raw != btnRawLast) {
+    btnRawLast = raw;
+    btnRawSince = now;
+  }
+  if (now - btnRawSince < BTN_DEBOUNCE_MS) return;
+
+  if (raw == btnStable) {
+    if (btnStable) {
+      uint32_t d = now - btnDownAt;
+      if (!hold3Done && d >= BTN_HOLD3_MS) {
+        hold3Done = true;
+        onHold3();
+      }
+      if (!hold20Done && d >= BTN_HOLD20_MS) {
+        hold20Done = true;
+        onHold20();
+      }
+    }
+    return;
+  }
+
+  btnStable = raw;
+  if (raw) {
+    btnDownAt = now;
+    btnIsDown = true;
+    hold3Done = false;
+    hold20Done = false;
+  } else {
+    btnIsDown = false;
+    if (!hold3Done && (now - btnDownAt) <= BTN_SHORT_MAX_MS) onShortPress();
+  }
+}
+
+// ---------------- 渲染 ----------------
+static void computeScreens() {
+  BmsData d = JkBms::snapshot();
+  int cs = (d.cellCount + 7) / 8;
+  if (cs < 1) cs = 1;
+  if (cs > 4) cs = 4;
+  g_cellScreens = cs;
+  int total = g_cellScreens + 3;  // 总览 + 单体屏 + 温度屏 + 信息屏
+  if (g_screen >= total) g_screen = 0;
+}
+
+static void render() {
+  UiCtx ctx;
+  ctx.connected = JkBms::isConnected();
+  ctx.rssi = JkBms::rssi();
+  ctx.attempt = g_attempt;
+  int32_t left = (int32_t)(g_retryAt - millis());
+  ctx.retryInS = left > 0 ? (int)(left / 1000) + 1 : 0;
+  ctx.dlgOpen = g_dlgOpen;
+  ctx.dlgConfirm = g_dlgConfirm;
+  ctx.heldMs = heldMs();
+  ctx.holdTargetMs = holdTargetMs();
+
+  switch (st) {
+    case ST_SPLASH:
+      break;  // 开机图已经画过
+    case ST_LIST:
+      if (JkBms::scanCount() == 0) {
+        Ui::noDevice();
+      } else {
+        Ui::list(JkBms::scanItem(0), JkBms::scanCount(), g_listSel);
+      }
+      break;
+    case ST_RETRY:
+      Ui::retry(g_name, g_attempt, ctx.retryInS);
+      break;
+    case ST_RUN:
+      Ui::main(g_screen, g_cellScreens, ctx);
+      break;
+    default:
+      break;
+  }
+}
+
+// ---------------- 生命周期 ----------------
+void setup() {
+  Serial.begin(115200);
+  delay(300);
+  Serial.printf("\n== JK-BMS OLED monitor v%s ==\n", FW_VERSION);
+
+  pinMode(PIN_BUTTON, INPUT_PULLUP);
+
+  Ui::begin();
+  JkBms::begin();
+
+  g_hasTarget = Settings::load(g_mac, sizeof(g_mac), g_name, sizeof(g_name), &g_type);
+  if (g_hasTarget) {
+    Serial.printf("[APP] saved target %s (%s) type=%u\n", g_name, g_mac, g_type);
+  } else {
+    Serial.println("[APP] no saved target, will scan");
+  }
+
+  Ui::splash(g_hasTarget ? g_name : "none");
+  setState(ST_SPLASH);
+}
+
+void loop() {
+  pollButton();
+  JkBms::loop();
+
+  switch (st) {
+    case ST_SPLASH:
+      if (millis() - stSince > SPLASH_MS) {
+        if (g_hasTarget) {
+          doConnect();
+        } else {
+          startScan();
+        }
+      }
+      break;
+
+    case ST_RUN:
+      if (!JkBms::isConnected()) {
+        enterRetry();
+      } else {
+        computeScreens();
+      }
+      break;
+
+    case ST_RETRY:
+      if ((int32_t)(millis() - g_retryAt) >= 0) doConnect();
+      break;
+
+    case ST_LIST:
+      if (JkBms::scanCount() == 0 && (int32_t)(millis() - g_retryAt) >= 0) startScan();
+      break;
+
+    default:
+      break;
+  }
+
+  static uint32_t lastRender = 0;
+  if (millis() - lastRender >= UI_REFRESH_MS) {
+    lastRender = millis();
+    render();
+  }
+}
