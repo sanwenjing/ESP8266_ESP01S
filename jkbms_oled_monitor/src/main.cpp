@@ -81,21 +81,28 @@ static void enterRetry() {
   }
 }
 
-static void startScan() {
-  Ui::scanning();
-  JkBms::disconnect();
-  JkBms::scanStart(SCAN_SECONDS);
+static void afterScan() {
   g_listSel = 0;
-  setState(ST_LIST);
   g_retryAt = millis() + 5000;
+  setState(ST_LIST);
+  Serial.printf("[APP] 扫描结束：设备 %d 台，极空 %d 台\n", JkBms::scanCount(),
+                JkBms::scanJkCount());
+  if (JkBms::scanCount() == 0) {
+    Ui::noDevice(JkBms::scanCount(), JkBms::scanJkCount());
+  } else {
+    Ui::list(JkBms::scanItem(0), JkBms::scanCount(), JkBms::scanJkCount(), 0);
+  }
+}
+
+static void startScan() {
+  JkBms::disconnect();
+  g_listSel = 0;
   g_hasTarget = false;
   g_mac[0] = 0;
   g_name[0] = 0;
-  if (JkBms::scanCount() == 0) {
-    Ui::noDevice();
-  } else {
-    Ui::list(JkBms::scanItem(0), JkBms::scanCount(), 0);
-  }
+  JkBms::scanBegin(SCAN_SECONDS);
+  setState(ST_SCAN);
+  Ui::scanning(SCAN_SECONDS, 0);
 }
 
 static void doConnect() {
@@ -139,11 +146,11 @@ static void onShortPress() {
         startScan();
       } else {
         g_listSel = (g_listSel + 1) % JkBms::scanCount();
-        Ui::list(JkBms::scanItem(0), JkBms::scanCount(), g_listSel);
+        Ui::list(JkBms::scanItem(0), JkBms::scanCount(), JkBms::scanJkCount(), g_listSel);
       }
       break;
     case ST_RUN:
-      g_screen = (g_screen + 1) % (g_cellScreens + 3);
+      g_screen = (g_screen + 1) % (g_cellScreens + 4);
       break;
     default:
       break;
@@ -163,6 +170,13 @@ static void onHold3() {
   if (st == ST_LIST && JkBms::scanCount() > 0) {
     const ScanItem *it = JkBms::scanItem(g_listSel);
     if (!it) return;
+    if (!it->isJk) {  // 不是极空就不让连，否则会一直连一个连不上的东西
+      Serial.printf("[APP] skip %s：未判定为极空\n", it->mac);
+      Ui::message("不是极空", "往下再挑一个");
+      delay(800);
+      Ui::list(JkBms::scanItem(0), JkBms::scanCount(), JkBms::scanJkCount(), g_listSel);
+      return;
+    }
     strncpy(g_mac, it->mac, sizeof(g_mac) - 1);
     strncpy(g_name, it->name, sizeof(g_name) - 1);
     g_type = it->type;
@@ -228,7 +242,7 @@ static void computeScreens() {
   if (cs < 1) cs = 1;
   if (cs > 4) cs = 4;
   g_cellScreens = cs;
-  int total = g_cellScreens + 3;  // 总览 + 单体屏 + 温度屏 + 信息屏
+  int total = g_cellScreens + 4;  // 总览 + 单体屏 + 温度屏 + 信息屏 + 诊断屏
   if (g_screen >= total) g_screen = 0;
 }
 
@@ -247,11 +261,18 @@ static void render() {
   switch (st) {
     case ST_SPLASH:
       break;  // 开机图已经画过
+    case ST_SCAN: {
+      int el = (int)((millis() - stSince) / 1000);
+      int secLeft = SCAN_SECONDS - el;
+      if (secLeft < 0) secLeft = 0;
+      Ui::scanning(secLeft, JkBms::scanCount());
+      break;
+    }
     case ST_LIST:
       if (JkBms::scanCount() == 0) {
-        Ui::noDevice();
+        Ui::noDevice(JkBms::scanCount(), JkBms::scanJkCount());
       } else {
-        Ui::list(JkBms::scanItem(0), JkBms::scanCount(), g_listSel);
+        Ui::list(JkBms::scanItem(0), JkBms::scanCount(), JkBms::scanJkCount(), g_listSel);
       }
       break;
     case ST_RETRY:
@@ -300,6 +321,10 @@ void loop() {
           startScan();
         }
       }
+      break;
+
+    case ST_SCAN:
+      if (JkBms::scanPoll()) afterScan();
       break;
 
     case ST_RUN:

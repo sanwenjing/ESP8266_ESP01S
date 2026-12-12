@@ -17,9 +17,9 @@ struct UiCtx {
 namespace Ui {
 void begin();
 void splash(const char *target);
-void scanning();
-void list(const ScanItem *items, int count, int sel);
-void noDevice();
+void scanning(int secLeft, int found);
+void list(const ScanItem *items, int count, int jkCount, int sel);
+void noDevice(int total, int jkCount);
 void connecting(const char *mac, int attempt);
 void retry(const char *mac, int attempt, int inSec, bool weak);
 void message(const char *l1, const char *l2);

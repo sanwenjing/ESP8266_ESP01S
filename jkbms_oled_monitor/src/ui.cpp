@@ -155,20 +155,21 @@ void Ui::splash(const char *target) {
   u8g2.sendBuffer();
 }
 
-void Ui::scanning() {
+void Ui::scanning(int secLeft, int found) {
   u8g2.clearBuffer();
-  txtC(L1, "正在搜索");
-  char b[24];
-  snprintf(b, sizeof(b), "%d 秒", SCAN_SECONDS);
+  char b[32];
+  snprintf(b, sizeof(b), "正在搜索 %d秒", secLeft < 0 ? 0 : secLeft);
+  txtC(L1, b);
+  snprintf(b, sizeof(b), "已发现 %d台", found);
   txtC(L2, b);
   txtC(L3, "请让板子通电");
   u8g2.sendBuffer();
 }
 
-void Ui::list(const ScanItem *items, int count, int sel) {
+void Ui::list(const ScanItem *items, int count, int jkCount, int sel) {
   u8g2.clearBuffer();
   char b[32];
-  snprintf(b, sizeof(b), "找到%d个", count);
+  snprintf(b, sizeof(b), "极空%d/共%d", jkCount, count);
   txt(0, BAR, b);
   txtR(126, BAR, "长按选中");
   u8g2.drawHLine(0, 15, 128);
@@ -187,19 +188,35 @@ void Ui::list(const ScanItem *items, int count, int sel) {
     // 名字常常是空的（极空的广播不一定带名字），一律显示 MAC，用户能对上手机 App
     u8g2.setFont(F_NUM);
     int base = y + 13;
-    u8g2.drawStr(1, base, it.mac);
-    snprintf(b, sizeof(b), "%d", it.rssi);
+    int x = 3;
+    // 左侧 2px 竖条 = 判定为极空（不占字宽，选中反白时自动变黑条）
+    if (it.isJk) u8g2.drawBox(0, y - 1, 2, 16);
+    u8g2.drawStr(x, base, it.mac);
+    int r = it.rssi < -99 ? -99 : it.rssi;
+    snprintf(b, sizeof(b), "%d", r);
     u8g2.drawStr(128 - 6 * (int)strlen(b), base, b);
     u8g2.setDrawColor(1);
   }
   u8g2.sendBuffer();
 }
 
-void Ui::noDevice() {
+void Ui::noDevice(int total, int jkCount) {
   u8g2.clearBuffer();
-  txtC(L1, "没找到保护板");
-  txtC(L2, "检查电量距离");
-  txtC(L3, "轻按重新搜索");
+  char b[32];
+  if (total == 0) {
+    txtC(L1, "没收到蓝牙");
+    txtC(L2, "查供电 天线");
+    txtC(L3, "轻按重新搜索");
+  } else if (jkCount == 0) {
+    snprintf(b, sizeof(b), "扫到%d台", total);
+    txtC(L1, b);
+    txtC(L2, "都不是保护板");
+    txtC(L3, "轻按重新搜索");
+  } else {
+    txtC(L1, "没找到保护板");
+    txtC(L2, "检查电量距离");
+    txtC(L3, "轻按重新搜索");
+  }
   u8g2.sendBuffer();
 }
 
@@ -375,6 +392,29 @@ static void drawDialog(bool confirm) {
   txtC(48, "轻按切换 长按定");
 }
 
+// 诊断页：不依赖连接成功，扫到什么就显示什么，用来判断是空口问题还是过滤问题
+static void screenDiag(const BmsData &d, const UiCtx &ctx, bool stale) {
+  (void)d;
+  (void)stale;
+  char b[40];
+  txtC(BAR, "诊断");
+  u8g2.drawHLine(0, 15, 128);
+
+  snprintf(b, sizeof(b), "蓝牙%d台 极空%d", JkBms::scanCount(), JkBms::scanJkCount());
+  txt(0, L1, b);
+
+  snprintf(b, sizeof(b), "广播包 %lu", (unsigned long)JkBms::scanAdvCount());
+  txt(0, L2, b);
+
+  snprintf(b, sizeof(b), "帧%lu 错%lu", (unsigned long)JkBms::frameCount(),
+           (unsigned long)JkBms::frameErrorCount());
+  txt(0, L3, b);
+  if (ctx.connected) {
+    snprintf(b, sizeof(b), "%d", ctx.rssi);
+    txtBR(126, L2, b);
+  }
+}
+
 void Ui::main(int screen, int cellScreens, const UiCtx &ctx) {
   BmsData d = JkBms::snapshot();
   BmsDeviceInfo info = JkBms::deviceInfo();
@@ -388,8 +428,10 @@ void Ui::main(int screen, int cellScreens, const UiCtx &ctx) {
     screenCells(d, (screen - 1) * 6);
   } else if (screen == cellScreens + 1) {
     screenTemps(d);
-  } else {
+  } else if (screen == cellScreens + 2) {
     screenInfo(info, d, ctx, stale);
+  } else {
+    screenDiag(d, ctx, stale);
   }
 
   if (ctx.dlgOpen) drawDialog(ctx.dlgConfirm);

@@ -48,6 +48,14 @@
 | 单体 | `单体 1-6` … `均3.312V` | 每页 6 节，串数多就多几页（16 串 = 3 页） |
 | 温度 | `温度与开关` | T1/T2、MOS 温度、均衡电流、压差、充电/放电 MOS 开关 |
 | 信息 | `设备` … 型号 | 硬件/软件版本、运行时长、串数、循环次数 |
+| 诊断 | `诊断` | 扫到几台蓝牙、其中几台极空、收到多少广播包、帧数与坏帧数 |
+
+诊断页专门用来查“搜不到”：不依赖连接成功，扫到什么就显示什么。
+
+**扫描实现上的两个坑（都已修）**：
+
+- NimBLE-Arduino 2.x 的 `start()` 是**非阻塞**的，返回后要自己 `stop()`。按 1.x 的“阻塞到结束”写法用，会 start 完立刻 stop，一个包都收不到（串口显示 0 个广播包）。
+- 极空的厂家数据里 `4A4B`（JK）**不一定在最前面**，前面还有公司 ID 和型号字节。只在 `md[0]/md[1]` 判断会把它判成“其它设备”，表现为“明明扫到了却列不出来”。
 
 超过 4 秒没收到数据，状态栏的「实时」变「延时」，数值保留最后一帧，方便区分"断线"和"真没电"。
 
@@ -73,12 +81,12 @@ pio device monitor      # 串口日志 115200
 
 生成的固件在 `C:\pio_build\jkbms_oled\esp32c3\`（本机 build_dir 在仓库外，原因见文末）。
 
-`firmware\` 里放了一份编好并上机烧过的 v0.1.3：
+`firmware\` 里放了一份编好并上机烧过的 v0.2.0：
 
 | 文件 | 用途 | 烧录地址 |
 | --- | --- | --- |
-| `jkbms_oled_monitor_v0.1.3_factory.bin` | 含 bootloader + 分区表 + app 的整片镜像，推荐用它 | `0x0` |
-| `jkbms_oled_monitor_v0.1.3.bin` | 只有 app，配已有的 bootloader/分区表 | `0x10000` |
+| `jkbms_oled_monitor_v0.2.0_factory.bin` | 含 bootloader + 分区表 + app 的整片镜像，推荐用它 | `0x0` |
+| `jkbms_oled_monitor_v0.2.0.bin` | 只有 app，配已有的 bootloader/分区表 | `0x10000` |
 
 接线图、使用流程、常见问题在 **`docs\接线与使用说明.md`**（图：`docs\接线图.png`）。
 
@@ -87,7 +95,7 @@ SuperMini 刷法（按住 BOOT 再插 USB 进下载模式）：
 ```powershell
 pio run -e esp32c3 -t upload --upload-port COM5   # 一条命令搞定编译+烧录
 # 或者不装 PlatformIO，用 esptool：
-python -m esptool --chip esp32c3 -p COM5 -b 460800 write_flash 0x0 firmware\jkbms_oled_monitor_v0.1.3_factory.bin
+python -m esptool --chip esp32c3 -p COM5 -b 460800 write_flash 0x0 firmware\jkbms_oled_monitor_v0.2.0_factory.bin
 ```
 
 首次编译会下载 RISC-V 工具链（673MB）和 RISC-V gdb（45MB），之后是增量编译。

@@ -2,7 +2,7 @@
 #include <Arduino.h>
 
 #define MAX_CELLS 32
-#define MAX_SCAN_ITEMS 12
+#define MAX_SCAN_ITEMS 20
 
 // 从 0x02 / 0x03 实时帧解析出来的数据
 struct BmsData {
@@ -45,6 +45,9 @@ struct ScanItem {
   char mac[20] = {0};
   int8_t rssi = 0;
   uint8_t type = 0;
+  bool isJk = false;      // 判定为极空（名字 JK* / 厂家数据 4A4B / 广播 FFE0）
+  uint8_t advLen = 0;     // 原始广播长度，诊断用
+  uint8_t adv[31] = {0};  // 原始广播字节，诊断用
 };
 
 namespace JkBms {
@@ -57,9 +60,12 @@ void disconnect();
 bool isConnected();
 int8_t rssi();
 
-void scanStart(int seconds);  // 阻塞 seconds 秒
+void scanBegin(int seconds);  // 非阻塞启动扫描
+bool scanPoll();              // 每轮 loop 调一次；到时返回 true（已停扫、排序、打印结果）
 void scanClear();
-int scanCount();
+int scanCount();              // 扫到的设备总数（不只是极空）
+int scanJkCount();            // 其中判定为极空的台数
+uint32_t scanAdvCount();      // 本轮收到的广播包个数（含重复）
 const ScanItem *scanItem(int idx);
 
 BmsData snapshot();

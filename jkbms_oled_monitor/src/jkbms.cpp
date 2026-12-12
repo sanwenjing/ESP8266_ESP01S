@@ -24,6 +24,8 @@ static size_t s_len = 0;
 
 static ScanItem s_items[MAX_SCAN_ITEMS];
 static int s_itemCount = 0;
+static int s_jkCount = 0;
+static uint32_t s_advCount = 0;
 
 // ---------------- 小工具 ----------------
 static inline uint16_t rd16(const uint8_t *p) {
@@ -287,27 +289,39 @@ static bool sendRequest(uint8_t cmd) {
 }
 
 // ---------------- 扫描 ----------------
+// 诊断优先：附近**所有**蓝牙设备都记录下来（不再只留极空），
+// 屏上和串口都能看出「到底有没有收到广播」「收到了几台」「哪台是极空」。
 class ScanCb : public NimBLEScanCallbacks {
   void onResult(const NimBLEAdvertisedDevice *dev) override {
-    std::string name = dev->haveName() ? dev->getName() : std::string();
+    s_advCount++;
 
+    std::string name = dev->haveName() ? dev->getName() : std::string();
     bool isJK = (name.rfind("JK", 0) == 0) || (name.rfind("jk", 0) == 0);
     if (!isJK && dev->haveManufacturerData()) {
+      // 极空的厂家数据里 JK(4A4B) 不一定在第 1、2 字节（前面还有公司 ID 和型号字节），
+      // 所以在整段数据里找，别只看开头——这是“扫到了却认不出”的主要原因。
       std::string md = dev->getManufacturerData();
-      if (md.size() >= 2 && (uint8_t)md[0] == 0x4A && (uint8_t)md[1] == 0x4B) isJK = true;
+      for (size_t k = 0; k + 1 < md.size(); k++) {
+        if ((uint8_t)md[k] == 0x4A && (uint8_t)md[k + 1] == 0x4B) {
+          isJK = true;
+          break;
+        }
+      }
     }
-    if (!isJK) {
-      isJK = dev->isAdvertisingService(NimBLEUUID((uint16_t)0xFFE0));
-    }
-    if (!isJK) return;
+    if (!isJK) isJK = dev->isAdvertisingService(NimBLEUUID((uint16_t)0xFFE0));
 
     std::string mac = dev->getAddress().toString();
     int8_t rssi = (int8_t)dev->getRSSI();
+
     for (int i = 0; i < s_itemCount; i++) {
       if (mac == s_items[i].mac) {  // 同一台的后续广播：只更新信号，不重复入表
         if (rssi > s_items[i].rssi) s_items[i].rssi = rssi;
         if (s_items[i].name[0] == 0 && !name.empty()) {
           strncpy(s_items[i].name, name.c_str(), sizeof(s_items[i].name) - 1);
+        }
+        if (isJK && !s_items[i].isJk) {
+          s_items[i].isJk = true;
+          s_jkCount++;
         }
         return;
       }
@@ -320,24 +334,39 @@ class ScanCb : public NimBLEScanCallbacks {
     strncpy(it.mac, mac.c_str(), sizeof(it.mac) - 1);
     it.rssi = rssi;
     it.type = dev->getAddress().getType();
+    it.isJk = isJK;
+    const std::vector<uint8_t> &pl = dev->getPayload();
+    size_t plen = pl.size();
+    if (plen > sizeof(it.adv)) plen = sizeof(it.adv);
+    if (plen) memcpy(it.adv, pl.data(), plen);
+    it.advLen = (uint8_t)plen;
     s_itemCount++;
+    if (isJK) s_jkCount++;
   }
 };
 
 static ScanCb s_scanCb;
 
-// 扫描结束后按信号强度排序（强在前）。
+// 扫描结束后排序：极空在前，同组内信号强的在前。
 // 扫描期间不打串口：每打印一次都会阻塞几毫秒，容易丢掉后续广播包。
 static void sortItems() {
   for (int i = 1; i < s_itemCount; i++) {
     ScanItem key = s_items[i];
     int j = i - 1;
-    while (j >= 0 && s_items[j].rssi < key.rssi) {
+    while (j >= 0 && (s_items[j].rssi < key.rssi) && (s_items[j].isJk == key.isJk)) {
       s_items[j + 1] = s_items[j];
       j--;
     }
     s_items[j + 1] = key;
   }
+  // 再把极空整体提到前面（稳定，不打乱组内顺序）
+  ScanItem tmp[MAX_SCAN_ITEMS];
+  int n = 0;
+  for (int i = 0; i < s_itemCount; i++)
+    if (s_items[i].isJk) tmp[n++] = s_items[i];
+  for (int i = 0; i < s_itemCount; i++)
+    if (!s_items[i].isJk) tmp[n++] = s_items[i];
+  memcpy(s_items, tmp, sizeof(ScanItem) * n);
 }
 
 // ---------------- 对外接口 ----------------
@@ -418,30 +447,66 @@ bool JkBms::isConnected() { return s_client && s_client->isConnected(); }
 
 int8_t JkBms::rssi() { return s_client ? s_client->getRssi() : 0; }
 
-void JkBms::scanStart(int seconds) {
+static uint32_t s_scanT0 = 0;
+static uint32_t s_scanDurMs = 0;
+
+// NimBLE-Arduino 2.x 的 start() 是非阻塞的：它只负责启动，
+// 到点要自己 stop()。早期版本按 1.x 的“阻塞到结束”写法用，
+// 结果 start 完立刻 stop，一个广播包都收不到——这是最隐蔽的坑。
+void JkBms::scanBegin(int seconds) {
   NimBLEScan *scan = NimBLEDevice::getScan();
   scan->stop();  // 上一次扫描可能还没彻底停，先停干净
   s_itemCount = 0;
+  s_jkCount = 0;
+  s_advCount = 0;
   scan->clearResults();
   scan->setScanCallbacks(&s_scanCb, false);
   scan->setActiveScan(true);  // 主动扫描：多要一次 scan response，能拿到名字和更稳的信号
   scan->setInterval(100);
   scan->setWindow(100);  // 窗口=间隔，接近 100% 占空比，尽量不漏广播
+  s_scanDurMs = (uint32_t)seconds * 1000;
+  s_scanT0 = millis();
   Serial.printf("[SCAN] 开始扫描 %ds\n", seconds);
-  scan->start(seconds, false);  // 阻塞到扫描结束
+  scan->start(seconds, false, true);
+}
+
+bool JkBms::scanPoll() {
+  if (millis() - s_scanT0 < s_scanDurMs) return false;
+
+  NimBLEScan *scan = NimBLEDevice::getScan();
   scan->stop();
   scan->clearResults();
   sortItems();
-  Serial.printf("[SCAN] 结束，共 %d 个极空设备\n", s_itemCount);
-  for (int i = 0; i < s_itemCount; i++) {
-    Serial.printf("[SCAN] #%d %s  %s  %d dBm%s\n", i + 1, s_items[i].mac,
-                  s_items[i].name[0] ? s_items[i].name : "-", s_items[i].rssi,
-                  s_items[i].rssi <= RSSI_WEAK_DBM ? " (弱)" : "");
+
+  Serial.printf("[SCAN] 结束：广播包 %lu 个，设备 %d 台，其中极空 %d 台\n",
+                (unsigned long)s_advCount, s_itemCount, s_jkCount);
+  if (s_itemCount == 0) {
+    Serial.println("[SCAN] 一个广播都没收到：空口问题，不是过滤问题。"
+                   "查 3.3V 供电、天线别被手/金属挡住、半径 1 米内有没有任何 BLE 设备");
   }
+  for (int i = 0; i < s_itemCount; i++) {
+    const ScanItem &it = s_items[i];
+    Serial.printf("[SCAN] #%d %s %s rssi=%d type=%u name=\"%s\" adv=",
+                  i + 1, it.isJk ? "极空" : "其它", it.mac, it.rssi, it.type,
+                  it.name[0] ? it.name : "");
+    for (int k = 0; k < it.advLen; k++) Serial.printf("%02X", it.adv[k]);
+    Serial.println();
+  }
+  if (s_itemCount > 0 && s_jkCount == 0) {
+    Serial.println("[SCAN] 有广播但没识别出极空：看上面 adv= 的字节，"
+                   "名字不是 JK*、厂家数据不是 4A4B、也没带 FFE0 就会判成“其它”");
+  }
+  return true;
 }
 
-void JkBms::scanClear() { s_itemCount = 0; }
+void JkBms::scanClear() {
+  s_itemCount = 0;
+  s_jkCount = 0;
+  s_advCount = 0;
+}
 int JkBms::scanCount() { return s_itemCount; }
+int JkBms::scanJkCount() { return s_jkCount; }
+uint32_t JkBms::scanAdvCount() { return s_advCount; }
 const ScanItem *JkBms::scanItem(int idx) {
   if (idx < 0 || idx >= s_itemCount) return nullptr;
   return &s_items[idx];
