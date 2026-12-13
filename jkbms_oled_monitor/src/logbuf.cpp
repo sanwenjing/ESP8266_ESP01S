@@ -15,9 +15,9 @@ namespace {
 // 这块 NVS 分区实际能给的不多：之前 6×2000=12KB 时 putBytes 静默失败，
 // 日志只剩零星几行、顺序还乱；缩到 2.4KB 后稳定。
 // 真正关键的连接结论另存一份（report，见文件末尾），不会被滚动冲掉。
-const int kSlots = 4;
-const size_t kSlotMax = 600;
-const size_t kBufMax = 450;
+const int kSlots = 5;
+const size_t kSlotMax = 1200;
+const size_t kBufMax = 1000;
 
 Preferences prefs;
 bool ready = false;

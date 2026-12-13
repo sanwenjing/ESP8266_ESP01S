@@ -713,10 +713,22 @@ static bool connectBlockingImpl(const char *mac, uint8_t addrType) {
     BLERemoteCharacteristic *c = cands[ci];
     Serial.printf("[JK] 候选#%d = %s\n", ci + 1, c->getUUID().toString().c_str());
     repAddf("CAND #%d %s", ci + 1, c->getUUID().toString().c_str());
+    // 先把通知订阅坐实：registerForNotify 之后再"无响应写"一次 CCCD=0x0001。
+    // 故意用无响应写——带响应写要等对方 ACK，对端不回就会一直阻塞。
+    c->registerForNotify(onNotify, true, true);
+    {
+      BLERemoteDescriptor *ccd = c->getDescriptor(BLEUUID((uint16_t)0x2902));
+      bool cw = false;
+      if (ccd) {
+        uint8_t on[2] = {0x01, 0x00};
+        cw = ccd->writeValue(on, 2, false);
+      }
+      Serial.printf("[JK] CAND#%d CCCD写=%d\n", ci + 1, (int)cw);
+      repAddf("CAND #%d CCCD=%d", ci + 1, (int)cw);
+    }
+    vTaskDelay(pdMS_TO_TICKS(300));
     for (int wr = 0; wr < 2 && !got; wr++) {
       const bool withResp = (wr == 1);
-      c->registerForNotify(onNotify, true, true);
-      vTaskDelay(pdMS_TO_TICKS(300));
       s_chr = c;
       s_rxBytes = 0;
       s_rxNotifyCount = 0;
@@ -746,7 +758,8 @@ static bool connectBlockingImpl(const char *mac, uint8_t addrType) {
     }
   }
 
-  s_chr = cands[0];
+  if (!got) s_chr = cands[0];  // 有成功通道就保留它，别改回第一个
+  if (!got) repAddf("全部通道都无回包");
   s_dataOk = 1;  // 通道已就绪（能不能收到数据看上一条 PROBE 日志）
   s_lastDevReqMs = millis();
 
