@@ -53,7 +53,7 @@ static void setState(AppState s) {
 static uint32_t holdTargetMs() {
   if (g_dlgOpen) return BTN_HOLD3_MS;
   if (st == ST_LIST && JkBms::scanCount() > 0) return BTN_HOLD3_MS;
-  if (st == ST_RUN) return BTN_HOLD20_MS;
+  if (st != ST_SPLASH) return BTN_HOLD_RESET_MS;
   return 0;
 }
 
@@ -124,6 +124,7 @@ static void doConnect() {
 
 static void applyResetConfirm() {
   Serial.println("[APP] reset saved link");
+  JkBms::connectAbort();
   Settings::clear();
   g_hasTarget = false;
   g_mac[0] = 0;
@@ -193,11 +194,14 @@ static void onHold3() {
 }
 
 static void onHold20() {
-  if (st == ST_RUN) {
-    g_dlgOpen = true;
-    g_dlgConfirm = false;
-    Serial.println("[APP] open reset dialog");
-  }
+  if (st == ST_SPLASH) return;   // 开机动画期间不算
+  if (g_dlgOpen) return;         // 框已经开着，别重复开
+  // 连接任务可能正卡在某个没有超时的调用上，开框前先把它掐掉，
+  // 否则确认重置之后旧任务还在后台动蓝牙。
+  JkBms::connectAbort();
+  g_dlgOpen = true;
+  g_dlgConfirm = false;          // 默认停在"取消"，再按 3 秒才真执行
+  Serial.println("[APP] open reset dialog");
 }
 
 static void pollButton() {
@@ -217,7 +221,7 @@ static void pollButton() {
         hold3Done = true;
         onHold3();
       }
-      if (!hold20Done && d >= BTN_HOLD20_MS) {
+      if (!hold20Done && !g_dlgOpen && d >= BTN_HOLD_RESET_MS) {
         hold20Done = true;
         onHold20();
       }

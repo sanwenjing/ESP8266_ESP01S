@@ -1,7 +1,7 @@
 #pragma once
 
 // ======== 版本 ========
-#define FW_VERSION "0.5.10"
+#define FW_VERSION "0.5.11"
 
 // ======== 引脚 ========
 // 屏幕排针顺序 GND / VCC / SCL / SDA，按顺序接
@@ -20,7 +20,7 @@
 #define BTN_DEBOUNCE_MS   25
 #define BTN_SHORT_MAX_MS  800
 #define BTN_HOLD3_MS      3000
-#define BTN_HOLD20_MS     20000
+#define BTN_HOLD_RESET_MS 10000   // 按住多久叫出"是否重置"
 
 // ======== 时序 ========
 #define SCAN_SECONDS       12     // 首次扫描时长（广播间隔长的机型需要多等几秒）
