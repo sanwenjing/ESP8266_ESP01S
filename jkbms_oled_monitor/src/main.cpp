@@ -45,6 +45,8 @@ static bool btnRawLast = false;
 static uint32_t btnRawSince = 0;
 static uint32_t btnDownAt = 0;
 static bool btnIsDown = false;
+static bool btnPressed = false;       // 一次按压过程进行中（抖动期间保持 true）
+static uint32_t btnLastLow = 0;       // 最后一次见到低电平的时刻
 static bool hold3Done = false;
 static bool hold20Done = false;
 
@@ -266,45 +268,44 @@ static void pollButton() {
                   s_btnLvl2, (unsigned long)s_btnEdgeCount);
   }
 
-  // 直接读引脚：不用中断里的瞬时值。这颗按键接触抖动很厉害（实测 2 秒内 30+ 次边沿），
-  // 只有"电平连续稳定 60ms"才算数，否则松手动作会被抖动吃掉，短按永远不触发。
+  // 这颗按键接触抖动极严重（实测 2 秒内 30+ 次边沿），任何"等电平稳定"的思路都会被抖动吞掉。
+  // 改看"最后一次见到低电平之后过了多久"：抖动期间低电平不断刷新时间戳，
+  // 只要连续 RELEASE_MS 没有低电平，就判定真的松手了。
+  const uint32_t RELEASE_MS = 150;
   bool raw = (digitalRead(PIN_BUTTON) == LOW) || (digitalRead(PIN_BUTTON2) == LOW);
 
-  if (raw != btnRawLast) {   // 刚发生变化，等它稳住
-    btnRawLast = raw;
-    btnRawSince = now;
-    return;
-  }
-  if (now - btnRawSince < 60) return;   // 还在抖动窗口里
-
-  if (raw == btnStable) {
-    if (btnStable) {
-      uint32_t d = now - btnDownAt;
-      if (!hold3Done && d >= BTN_HOLD3_MS) {
-        hold3Done = true;
-        onHold3();
-      }
-      if (!hold20Done && !g_dlgOpen && d >= BTN_HOLD_RESET_MS) {
-        hold20Done = true;
-        onHold20();
-      }
+  if (raw) {
+    btnLastLow = now;
+    if (!btnPressed) {  // 新的一次按下
+      btnPressed = true;
+      btnDownAt = now;
+      btnIsDown = true;
+      hold3Done = false;
+      hold20Done = false;
+      Serial.println("[BTN] 按下");
     }
-    return;
-  }
-
-  bool pressed = raw;
-  uint32_t sinceEdge = btnRawSince;  // 这次稳定变化的起点
-  btnStable = raw;
-  if (pressed) {
-    btnDownAt = sinceEdge;
-    btnIsDown = true;
-    hold3Done = false;
-    hold20Done = false;
-  } else {
+  } else if (btnPressed && now - btnLastLow > RELEASE_MS) {
+    // 真松手：按压时长算到"最后一个低电平"，抖动不会把时长拉长
+    btnPressed = false;
     btnIsDown = false;
-    uint32_t d = now - btnDownAt;
+    uint32_t d = btnLastLow - btnDownAt;
+    Serial.printf("[BTN] 松开 时长%ums hold3=%d\n", d, (int)hold3Done);
     if (!hold3Done && d <= BTN_SHORT_MAX_MS) onShortPress();
   }
+
+  // 长按：只要还按着就一直算，抖动不影响
+  if (btnPressed) {
+    uint32_t d = now - btnDownAt;
+    if (!hold3Done && d >= BTN_HOLD3_MS) {
+      hold3Done = true;
+      onHold3();
+    }
+    if (!hold20Done && !g_dlgOpen && d >= BTN_HOLD_RESET_MS) {
+      hold20Done = true;
+      onHold20();
+    }
+  }
+  return;
 }
 
 // ---------------- 渲染 ----------------
