@@ -1,7 +1,7 @@
 #pragma once
 
 // ======== 版本 ========
-#define FW_VERSION "0.5.11"
+#define FW_VERSION "0.5.14"
 
 // ======== 引脚 ========
 // 屏幕排针顺序 GND / VCC / SCL / SDA，按顺序接
@@ -10,6 +10,7 @@
 // 按键：一端 GPIO5，一端 GND，内部上拉，按下为低
 // 不要用 GPIO9（BOOT），上电瞬间按住会进下载模式
 #define PIN_BUTTON   5
+#define PIN_BUTTON2  9      // 板载 BOOT 键（C3 SuperMini 上那颗按键）
 
 // ======== 屏幕 ========
 // 1 = SH1106（JMD1.3D 1.3 寸默认），0 = SSD1306（0.96 寸）

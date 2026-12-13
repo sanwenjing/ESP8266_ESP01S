@@ -204,9 +204,62 @@ static void onHold20() {
   Serial.println("[APP] open reset dialog");
 }
 
+// ---------------- 按键：硬件中断 + 电平诊断 ----------------
+// 轮询按键最大的问题是主循环一旦被蓝牙/I2C 拖住就"看起来没反应"。
+// 这里用 CHANGE 中断把边沿抓下来，主循环再慢也不会漏掉按下动作。
+static volatile uint32_t s_btnEdgeCount = 0;  // 累计边沿数
+static volatile uint32_t s_btnEdgeMs = 0;     // 最近一次边沿时刻
+static volatile int s_btnIsrLevel = 1;        // 最近一次电平（1=松开 0=按下）
+static uint32_t s_btnLastSeenEdges = 0;
+static uint32_t s_btnLogMs = 0;
+static uint32_t s_btnHbMs = 0;
+
+static volatile int s_btnLvl1 = 1;  // GPIO5 电平
+static volatile int s_btnLvl2 = 1;  // GPIO9（板载 BOOT 键）电平
+
+static void IRAM_ATTR btnISR() {
+  s_btnLvl1 = digitalRead(PIN_BUTTON);
+  s_btnLvl2 = digitalRead(PIN_BUTTON2);
+  s_btnIsrLevel = (s_btnLvl1 == 0 || s_btnLvl2 == 0) ? 0 : 1;
+  s_btnEdgeMs = millis();
+  s_btnEdgeCount++;
+}
+
+static void btnSetup() {
+  pinMode(PIN_BUTTON, INPUT_PULLUP);   // 外接按键（对地）
+  pinMode(PIN_BUTTON2, INPUT_PULLUP);  // 板载 BOOT 键
+  delay(10);
+  s_btnLvl1 = digitalRead(PIN_BUTTON);
+  s_btnLvl2 = digitalRead(PIN_BUTTON2);
+  s_btnIsrLevel = (s_btnLvl1 == 0 || s_btnLvl2 == 0) ? 0 : 1;
+  attachInterrupt(digitalPinToInterrupt(PIN_BUTTON), btnISR, CHANGE);
+  attachInterrupt(digitalPinToInterrupt(PIN_BUTTON2), btnISR, CHANGE);
+  Serial.printf("[BTN] GPIO%d=%d GPIO%d=%d（1=松开 0=按下）\n", PIN_BUTTON, s_btnLvl1, PIN_BUTTON2,
+                s_btnLvl2);
+  Logbuf::printf("BTN g%d=%d g%d=%d", PIN_BUTTON, (int)s_btnLvl1, PIN_BUTTON2, (int)s_btnLvl2);
+}
+
 static void pollButton() {
-  bool raw = (digitalRead(PIN_BUTTON) == LOW);
   uint32_t now = millis();
+
+  // 任何边沿都记一条（80ms 内合并，避免抖动刷屏）：
+  // 按下没记录 = 线没接对或引脚不对，不是软件判定问题。
+  if (s_btnEdgeCount != s_btnLastSeenEdges) {
+    s_btnLastSeenEdges = s_btnEdgeCount;
+    if (now - s_btnLogMs > 80) {
+      s_btnLogMs = now;
+      Serial.printf("[BTN] 边沿 #%lu 电平=%d\n", (unsigned long)s_btnEdgeCount, s_btnIsrLevel);
+      Logbuf::printf("BTN edge%lu lvl%d", (unsigned long)s_btnEdgeCount, s_btnIsrLevel);
+    }
+  }
+  // 每 10 秒报一次电平：电平一直是 1 说明按键没被按下或没接线
+  if (now - s_btnHbMs >= 10000) {
+    s_btnHbMs = now;
+    Serial.printf("[BTN] 心跳 GPIO%d=%d GPIO%d=%d 边沿=%lu\n", PIN_BUTTON, s_btnLvl1, PIN_BUTTON2,
+                  s_btnLvl2, (unsigned long)s_btnEdgeCount);
+  }
+
+  bool raw = (s_btnIsrLevel == 0);
 
   if (raw != btnRawLast) {
     btnRawLast = raw;
@@ -231,7 +284,7 @@ static void pollButton() {
 
   btnStable = raw;
   if (raw) {
-    btnDownAt = now;
+    btnDownAt = s_btnEdgeMs ? s_btnEdgeMs : now;  // 用中断时间戳，主循环慢也不影响长按计时
     btnIsDown = true;
     hold3Done = false;
     hold20Done = false;
@@ -301,8 +354,7 @@ void setup() {
   delay(300);
   Serial.printf("\n== JK-BMS OLED monitor v%s ==\n", FW_VERSION);
 
-  pinMode(PIN_BUTTON, INPUT_PULLUP);
-
+  btnSetup();
   Ui::begin();
   JkBms::begin();
   Logbuf::begin();
