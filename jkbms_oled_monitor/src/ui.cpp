@@ -367,7 +367,7 @@ static void screenInfo(const BmsDeviceInfo &info, const BmsData &d, const UiCtx 
   txt(88, L3, b);
 }
 
-static void drawDialog(bool confirm) {
+void Ui::resetDialog(bool confirm) {
   // 先把底下的内容擦掉，否则会和对话框叠在一起
   u8g2.setDrawColor(0);
   u8g2.drawBox(0, 2, 128, 62);
@@ -442,7 +442,7 @@ void Ui::main(int screen, int cellScreens, const UiCtx &ctx) {
     screenDiag(d, ctx, stale);
   }
 
-  if (ctx.dlgOpen) drawDialog(ctx.dlgConfirm);
+  if (ctx.dlgOpen) resetDialog(ctx.dlgConfirm);
   else holdBar(ctx.heldMs, ctx.holdTargetMs);
 
   u8g2.sendBuffer();

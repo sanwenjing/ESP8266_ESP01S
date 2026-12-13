@@ -23,5 +23,6 @@ void noDevice(int total, int jkCount);
 void connecting(const char *mac, int attempt);
 void retry(const char *mac, int attempt, int inSec, bool weak);
 void message(const char *l1, const char *l2);
+void resetDialog(bool confirm);   // 重置确认框，任何页面都能盖在上面
 void main(int screen, int cellScreens, const UiCtx &ctx);
 }  // namespace Ui

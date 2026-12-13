@@ -196,9 +196,6 @@ static void onHold3() {
 static void onHold20() {
   if (st == ST_SPLASH) return;   // 开机动画期间不算
   if (g_dlgOpen) return;         // 框已经开着，别重复开
-  // 连接任务可能正卡在某个没有超时的调用上，开框前先把它掐掉，
-  // 否则确认重置之后旧任务还在后台动蓝牙。
-  JkBms::connectAbort();
   g_dlgOpen = true;
   g_dlgConfirm = false;          // 默认停在"取消"，再按 3 秒才真执行
   Serial.println("[APP] open reset dialog");
@@ -316,6 +313,13 @@ static void render() {
   ctx.dlgConfirm = g_dlgConfirm;
   ctx.heldMs = heldMs();
   ctx.holdTargetMs = holdTargetMs();
+
+  // 重置框优先级最高：不管当前停在扫描、连接中还是运行页，都要盖出来。
+  // 之前只在运行页画，所以卡在"连接中"时按出框也看不见。
+  if (ctx.dlgOpen) {
+    Ui::resetDialog(ctx.dlgConfirm);
+    return;
+  }
 
   switch (st) {
     case ST_SPLASH:
