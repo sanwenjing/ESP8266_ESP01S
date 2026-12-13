@@ -633,12 +633,18 @@ static bool connectBlockingImpl(const char *mac, uint8_t addrType) {
   // 下一轮退避后再做，不在这里连做两次。
   bool ok = false;
   {
+    // 连接参数照抄跑通的实现（peff74/Arduino-jk-bms，C3 + NimBLE 实测可用）：
+    // 15ms 间隔、latency 0、超时 1.5 秒。这个库只能在连上之后再要求改参数。
     BLEAddress addr(String(mac), addrType);
     uint32_t t0 = millis();
     ok = s_client->connect(addr, addrType, (uint32_t)CONNECT_TIMEOUT_S * 1000UL);
     uint32_t dur = millis() - t0;
     Serial.printf("[JK] 连接尝试 type=%u 用时%ums -> %s\n", addrType, dur, ok ? "成功" : "失败");
     repAddf("CONN try type=%u %ums ok=%d", addrType, dur, (int)ok);
+    if (ok) {
+      bool cp = s_client->updateConnParams(12, 12, 0, 150);
+      Serial.printf("[JK] 改连接参数(12,12,0,150) -> %d\n", (int)cp);
+    }
   }
   if (!ok) {
     Serial.printf("[JK] 连接 %s 失败\n", mac);
@@ -719,68 +725,44 @@ static bool connectBlockingImpl(const char *mac, uint8_t addrType) {
   }
   Serial.printf("[JK] 候选数据通道 %d 个\n", nCand);
 
-  // 注意：这里**不能**用 readValue()/写 CCCD 再读回来验证。
-  // Bluedroid 的 readValue() 没有超时参数，对端不回就永久阻塞，
-  // 连接任务会一直挂在那儿，屏幕永远停在"连接中"（v0.5.5 就栽在这）。
-  // 订阅是否生效，直接用"发请求有没有回包"来判断就够了。
-  if (nCand > 0) {
-    repAddf("首候选 %s 读=%d 写=%d 通知=%d", cands[0]->getUUID().toString().c_str(),
-            (int)cands[0]->canRead(), (int)cands[0]->canWrite(), (int)cands[0]->canNotify());
-  }
-
+  // 这里严格照抄已经跑通的实现（peff74/Arduino-jk-bms，同样是 C3 + NimBLE，
+  // 实测能出数）：FFE1 订通知 → 等 500ms → 写 0x97 → 等 500ms → 写 0x96 → 等回包。
+  // 不再自己发明"6 个候选 × 2 种写法"的组合，那是瞎试。
   bool got = false;
-  for (int ci = 0; ci < nCand && !got && !s_abortReq; ci++) {
-    BLERemoteCharacteristic *c = cands[ci];
-    Serial.printf("[JK] 候选#%d = %s\n", ci + 1, c->getUUID().toString().c_str());
-    repAddf("CAND #%d %s", ci + 1, c->getUUID().toString().c_str());
-    // 订阅通知。这里必须自己确认 CCCD 到底在不在：
-    // 这个库的 setNotify() 在找不到 CCCD 时会**假成功**（记条警告就 return true），
-    // 于是"订阅"看着做了、实际一个字节也不会来。先查描述符，再显式订。
-    bool subN = c->subscribe(true, onNotify, true);   // 先按"通知"订（内部会检索描述符）
-    bool subI = false;
-    if (!subN) subI = c->subscribe(false, onNotify, true);  // 不行再按"指示"订
-    int nd = -1;
-    bool hasCccd = false;
-    if (auto *dm = c->getDescriptors()) {
-      nd = (int)dm->size();
-      for (auto &kd : *dm) {
-        Serial.printf("[JK]   描述符 %s\n", kd.first.c_str());
-        if (kd.first.find("2902") != std::string::npos) hasCccd = true;
-      }
+  BLERemoteCharacteristic *c = nullptr;
+  for (int i = 0; i < nCand; i++) {
+    if (cands[i]->getUUID().equals(BLEUUID((uint16_t)0xFFE1))) {
+      c = cands[i];
+      break;
     }
-    Serial.printf("[JK] CAND#%d 描述符=%d CCCD=%d 通知=%d 指示=%d\n", ci + 1, nd, (int)hasCccd,
-                  (int)subN, (int)subI);
-    repAddf("CAND #%d dsc%d cccd%d n%d i%d", ci + 1, nd, (int)hasCccd, (int)subN, (int)subI);
-    vTaskDelay(pdMS_TO_TICKS(600));
-    for (int wr = 0; wr < 2 && !got; wr++) {
-      const bool withResp = (wr == 1);
-      s_chr = c;
-      s_rxBytes = 0;
-      s_rxNotifyCount = 0;
-      bool w1 = sendRequest(0x97, withResp);
-      // 极空文档写明：主机发一帧后必须等从机回应或超时(约 1 秒)才能发下一帧。
-      // 之前 200ms 就发第二帧，属于抢跑，可能被直接丢弃。
-      vTaskDelay(pdMS_TO_TICKS(1200));
-      bool w2 = sendRequest(0x96, withResp);
-      uint32_t t0 = millis();
-      while (millis() - t0 < 3000 && s_rxBytes == 0 && !s_abortReq) vTaskDelay(pdMS_TO_TICKS(50));
-      Serial.printf("[JK] 探测#%d %s 写=%d/%d 通知=%lu条 收到=%lu字节\n", ci + 1,
-                    withResp ? "带响应" : "无响应", (int)w1, (int)w2,
-                    (unsigned long)s_rxNotifyCount, (unsigned long)s_rxBytes);
-      repAddf("PROBE #%d %s wr=%d/%d nt=%lu rx=%lu 小包=%s", ci + 1,
-                      withResp ? "R" : "N", (int)w1, (int)w2,
-                      (unsigned long)s_rxNotifyCount, (unsigned long)s_rxBytes,
-                      s_lastSmall[0] ? s_lastSmall : "-");
-      Logbuf::printf("P#%d %s wr=%d/%d nt=%lu rx=%lu", ci + 1, withResp ? "R" : "N", (int)w1, (int)w2,
-                     (unsigned long)s_rxNotifyCount, (unsigned long)s_rxBytes);
-      snprintf(s_probeLine, sizeof(s_probeLine), "P%d%s w%d/%d rx%lu", ci + 1, withResp ? "R" : "N",
-               (int)w1, (int)w2, (unsigned long)(s_rxBytes ? 1 : 0));
-      if (s_rxBytes > 0) {
-        got = true;
-        Serial.printf("[JK] 数据通道确定：%s（%s写）\n", c->getUUID().toString().c_str(),
-                      withResp ? "带响应" : "无响应");
-      }
-    }
+  }
+  if (!c) c = cands[0];
+  s_chr = c;
+
+  bool subN = c->subscribe(true, onNotify, true);
+  int nd = -1;
+  if (auto *dm = c->getDescriptors()) nd = (int)dm->size();
+  Serial.printf("[JK] 通道 %s 描述符=%d 订阅=%d\n", c->getUUID().toString().c_str(), nd, (int)subN);
+  repAddf("CH %s dsc%d sub%d", c->getUUID().toString().c_str(), nd, (int)subN);
+  vTaskDelay(pdMS_TO_TICKS(500));
+
+  s_rxBytes = 0;
+  s_rxNotifyCount = 0;
+  bool w1 = sendRequest(0x97);  // 设备信息
+  vTaskDelay(pdMS_TO_TICKS(500));
+  bool w2 = sendRequest(0x96);  // 实时数据
+  uint32_t t0 = millis();
+  while (millis() - t0 < 5000 && s_rxBytes == 0 && !s_abortReq) vTaskDelay(pdMS_TO_TICKS(50));
+  got = (s_rxBytes > 0);
+  Serial.printf("[JK] 写97=%d 写96=%d 通知=%lu条 收到=%lu字节\n", (int)w1, (int)w2,
+                (unsigned long)s_rxNotifyCount, (unsigned long)s_rxBytes);
+  repAddf("SEND 97=%d 96=%d nt=%lu rx=%lu 小包=%s", (int)w1, (int)w2,
+          (unsigned long)s_rxNotifyCount, (unsigned long)s_rxBytes,
+          s_lastSmall[0] ? s_lastSmall : "-");
+  snprintf(s_probeLine, sizeof(s_probeLine), "sub%d rx%lu", (int)subN, (unsigned long)s_rxBytes);
+  if (!got) repAddf("FFE1 无回包");
+  if (got) {
+    Serial.printf("[JK] 数据通道确定：%s\n", c->getUUID().toString().c_str());
   }
 
   if (!got) s_chr = cands[0];  // 有成功通道就保留它，别改回第一个
