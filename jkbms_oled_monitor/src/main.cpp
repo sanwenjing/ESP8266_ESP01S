@@ -144,9 +144,14 @@ static void applyResetConfirm() {
 }
 
 // ---------------- 按键 ----------------
+static void render();
+
 static void onShortPress() {
+  Serial.printf("[BTN] 轻按 st=%d dlg=%d confirm=%d\n", (int)st, (int)g_dlgOpen, (int)g_dlgConfirm);
+  Logbuf::printf("短按 st%d dlg%d c%d", (int)st, (int)g_dlgOpen, (int)g_dlgConfirm);
   if (g_dlgOpen) {
     g_dlgConfirm = !g_dlgConfirm;
+    render();  // 立刻重画，别等 200ms 的定时刷新
     return;
   }
   switch (st) {
