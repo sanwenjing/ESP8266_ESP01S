@@ -59,6 +59,7 @@ void loop();
 bool connectTo(const char *mac, uint8_t addrType);  // 阻塞版（会卡界面，保留给脚本/调试）
 void connectStart(const char *mac, uint8_t addrType);  // 后台连接，不阻塞界面
 int connectPoll();  // 0=仍在连 1=成功 -1=失败（读到结果后自动清零）
+void connectAbort();  // 强制结束卡住的连接任务（Bluedroid 有些调用没有超时，会永久阻塞）
 void disconnect();
 bool isConnected();
 int8_t rssi();

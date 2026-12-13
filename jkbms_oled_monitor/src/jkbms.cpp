@@ -501,6 +501,7 @@ bool JkBms::connectTo(const char *mac, uint8_t addrType) {
 static volatile int s_connState = 0;  // 0=空闲 1=进行中 2=成功 3=失败
 static char s_connMac[20] = {0};
 static uint8_t s_connType = 0;
+static TaskHandle_t s_connTaskHandle = nullptr;  // 用来强杀卡住的任务
 
 static void connTask(void *param) {
   (void)param;
@@ -509,6 +510,7 @@ static void connTask(void *param) {
   mac[sizeof(mac) - 1] = 0;
   bool ok = connectBlocking(mac, s_connType);
   s_connState = ok ? 2 : 3;
+  s_connTaskHandle = nullptr;
   vTaskDelete(NULL);
 }
 
@@ -521,10 +523,24 @@ void JkBms::connectStart(const char *mac, uint8_t addrType) {
   s_connMac[sizeof(s_connMac) - 1] = 0;
   s_connType = addrType;
   s_connState = 1;
-  if (xTaskCreate(connTask, "conn", 8192, nullptr, 1, nullptr) != pdPASS) {
+  if (xTaskCreate(connTask, "conn", 8192, nullptr, 1, &s_connTaskHandle) != pdPASS) {
     Serial.println("[JK] 连接任务创建失败");
+    s_connTaskHandle = nullptr;
     s_connState = 3;
   }
+}
+
+// Bluedroid 里有些调用（readValue 等）没有超时，对端不回就永远挂着。
+// 主循环等太久时把任务直接删掉，别让屏幕永远停在"连接中"。
+void JkBms::connectAbort() {
+  if (s_connTaskHandle) {
+    Serial.println("[JK] 连接任务超时，强制结束");
+    Logbuf::printf("连接任务超时，强制结束");
+    vTaskDelete(s_connTaskHandle);
+    s_connTaskHandle = nullptr;
+  }
+  s_connState = 0;
+  JkBms::disconnect();
 }
 
 int JkBms::connectPoll() {
@@ -683,30 +699,13 @@ static bool connectBlockingImpl(const char *mac, uint8_t addrType) {
   }
   Serial.printf("[JK] 候选数据通道 %d 个\n", nCand);
 
-  // 直接验证"通知订阅有没有真的生效"：
-  // 找到首个候选（FFE1）的 CCCD(0x2902)，写 0x0001 打开通知，再读回来核对。
-  // 这一步没生效的话，后面写多少请求都不会有一个回包。
+  // 注意：这里**不能**用 readValue()/写 CCCD 再读回来验证。
+  // Bluedroid 的 readValue() 没有超时参数，对端不回就永久阻塞，
+  // 连接任务会一直挂在那儿，屏幕永远停在"连接中"（v0.5.5 就栽在这）。
+  // 订阅是否生效，直接用"发请求有没有回包"来判断就够了。
   if (nCand > 0) {
-    BLERemoteCharacteristic *c0 = cands[0];
-    BLERemoteDescriptor *ccd = c0->getDescriptor(BLEUUID((uint16_t)0x2902));
-    if (ccd) {
-      uint8_t on[2] = {0x01, 0x00};
-      bool w = ccd->writeValue(on, 2, true);
-      vTaskDelay(pdMS_TO_TICKS(400));
-      std::string v = ccd->readValue().c_str();
-      char hx[16] = "-";
-      if (v.size() == 2) snprintf(hx, sizeof(hx), "%02X%02X", (uint8_t)v[0], (uint8_t)v[1]);
-      else if (!v.empty()) snprintf(hx, sizeof(hx), "len%u", (unsigned)v.size());
-      Serial.printf("[JK] CCCD 写=%d 读回=%s\n", (int)w, hx);
-      repAddf("CCCD 写=%d 读回=%s", (int)w, hx);
-    } else {
-      Serial.println("[JK] FFE1 没有 CCCD(2902)，通知根本上不了");
-      repAddf("FFE1 无 CCCD");
-    }
-    // 顺便读一次这个特征：能读通就说明 GATT 通道确实可用
-    std::string rv = c0->readValue().c_str();
-    Serial.printf("[JK] 读 %s：%u 字节\n", c0->getUUID().toString().c_str(), (unsigned)rv.size());
-    repAddf("读=%u字节", (unsigned)rv.size());
+    repAddf("首候选 %s 读=%d 写=%d 通知=%d", cands[0]->getUUID().toString().c_str(),
+            (int)cands[0]->canRead(), (int)cands[0]->canWrite(), (int)cands[0]->canNotify());
   }
 
   bool got = false;

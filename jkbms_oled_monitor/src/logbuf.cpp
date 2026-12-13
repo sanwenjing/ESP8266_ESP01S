@@ -50,6 +50,16 @@ namespace Logbuf {
 void begin() {
   ready = prefs.begin("jklog", false);
   if (!ready) return;
+
+  // 布局版本：早期版本用的是 6 个 2000 字节的槽，那些大块占着分区页不放，
+  // 导致后来的写入全失败（日志只剩零星几行就是这个原因）。
+  // 版本号一变就把整个命名空间清空，重新开始，保证空间是干净的。
+  const uint8_t kLayoutVer = 2;
+  if (prefs.getUChar("v", 0) != kLayoutVer) {
+    prefs.clear();
+    prefs.putUChar("v", kLayoutVer);
+  }
+
   nextSlot = prefs.getUChar("n", 0);
   filled = prefs.getUChar("c", 0);
   if (nextSlot >= kSlots) nextSlot = 0;
