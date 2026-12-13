@@ -16,7 +16,9 @@ void tick();         // 主循环里调：处理串口命令、定时落盘
 // （MTU 谈了多少、CCCD 写没写进去、试了哪些候选、写成功没、收到几字节）。
 // 滚动日志会被后续的 BEAT 冲掉，这份不会——专门用来事后判断"卡在哪一步"。
 // 用法：先在内存里拼好整份文本，连接结束时一次写入（NVS 按页分配，反复读改写很浪费）。
+// success 决定存进哪一份：成功一份、失败一份，各自只留最近一条。
+// 分开存的原因：失败的重试很频繁，会把"唯一一次连上"的宝贵记录覆盖掉（踩过这个坑）。
 void reportClear();
-void reportSet(const char *text, size_t len);
+void reportSet(const char *text, size_t len, bool success);
 
 }  // namespace Logbuf

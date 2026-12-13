@@ -351,6 +351,12 @@ void loop() {
     case ST_RUN:
       if (!JkBms::isConnected()) {
         enterRetry();
+      } else if (JkBms::frameCount() == 0 && millis() - stSince > 60000) {
+        // 连上了却 60 秒一帧都没有：保护板接受了连接但不发数据。
+        // 一直挂着更没戏，主动断开重连一次，有机会换到一个"愿意服务"的连接。
+        Serial.println("[APP] 连上 60 秒无数据，主动断开重连");
+        Logbuf::printf("RUN 60s 无帧，重连");
+        enterRetry();
       } else {
         computeScreens();
       }

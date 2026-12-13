@@ -6,6 +6,7 @@
 
 namespace Logbuf {
 void flush();  // 前向声明：appendRaw 里要用
+static void dumpOneReport(const char *key, const char *title);  // 定义在文件后部
 }
 
 namespace {
@@ -116,20 +117,10 @@ void dumpSerial() {
   }
   Serial.println("========== 历史日志结束 ==========");
 
-  // 再把「最近一次连接报告」单独打一遍：这是判断连不上/收不到数的第一手材料
+  // 两份连接报告单独打出来：这是判断"连不上/收不到数"的第一手材料
   if (ready) {
-    size_t len = prefs.getBytesLength("rpt");
-    if (len > 0 && len <= 900) {
-      uint8_t *tmp = (uint8_t *)malloc(len + 1);
-      if (tmp) {
-        size_t got = prefs.getBytes("rpt", tmp, len);
-        tmp[got] = 0;
-        Serial.println("---------- 最近一次连接报告 ----------");
-        Serial.write(tmp, got);
-        Serial.println("--------------------------------------");
-        free(tmp);
-      }
-    }
+    dumpOneReport("rpt", "---------- 最近一次【连接成功】报告 ----------");
+    dumpOneReport("rpf", "---------- 最近一次【连接失败】报告 ----------");
   }
   Serial.println();
 }
@@ -138,15 +129,31 @@ void dumpSerial() {
 void reportClear() {
   if (!ready) return;
   prefs.remove("rpt");
+  prefs.remove("rpf");
 }
 
-void reportSet(const char *text, size_t len) {
+void reportSet(const char *text, size_t len, bool success) {
   if (!ready || !text || len == 0) return;
   if (len > 500) len = 500;
-  if (prefs.putBytes("rpt", text, len) == 0) {
-    prefs.remove("rpt");
-    prefs.putBytes("rpt", text, len);
+  const char *key = success ? "rpt" : "rpf";
+  if (prefs.putBytes(key, text, len) == 0) {
+    prefs.remove(key);
+    prefs.putBytes(key, text, len);
   }
+}
+
+// 把两份报告都打出来
+static void dumpOneReport(const char *key, const char *title) {
+  size_t len = prefs.getBytesLength(key);
+  if (len == 0 || len > 600) return;
+  uint8_t *tmp = (uint8_t *)malloc(len + 1);
+  if (!tmp) return;
+  size_t got = prefs.getBytes(key, tmp, len);
+  tmp[got] = 0;
+  Serial.println(title);
+  Serial.write(tmp, got);
+  Serial.println("--------------------------------------");
+  free(tmp);
 }
 
 void tick() {

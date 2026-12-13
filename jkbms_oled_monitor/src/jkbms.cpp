@@ -570,7 +570,7 @@ static bool connectBlockingImpl(const char *mac, uint8_t addrType);
 static bool connectBlocking(const char *mac, uint8_t addrType) {
   repReset();
   bool ok = connectBlockingImpl(mac, addrType);
-  Logbuf::reportSet(s_rep, s_repLen);
+  Logbuf::reportSet(s_rep, s_repLen, ok);
   return ok;
 }
 
@@ -735,6 +735,8 @@ static bool connectBlockingImpl(const char *mac, uint8_t addrType) {
                       withResp ? "R" : "N", (int)w1, (int)w2,
                       (unsigned long)s_rxNotifyCount, (unsigned long)s_rxBytes,
                       s_lastSmall[0] ? s_lastSmall : "-");
+      Logbuf::printf("P#%d %s wr=%d/%d nt=%lu rx=%lu", ci + 1, withResp ? "R" : "N", (int)w1, (int)w2,
+                     (unsigned long)s_rxNotifyCount, (unsigned long)s_rxBytes);
       snprintf(s_probeLine, sizeof(s_probeLine), "P%d%s w%d/%d rx%lu", ci + 1, withResp ? "R" : "N",
                (int)w1, (int)w2, (unsigned long)(s_rxBytes ? 1 : 0));
       if (s_rxBytes > 0) {
