@@ -9,6 +9,11 @@
 #include <BLEScan.h>
 #include <string.h>
 
+// 底层 GATT：库的 subscribe() 拿不到 CCCD 时，我们按句柄自己写。
+extern "C" {
+#include <host/ble_hs.h>
+}
+
 #include "config.h"
 #include "logbuf.h"
 
@@ -16,6 +21,12 @@
 // 用 ESP32 自带的 Bluedroid 协议栈（BLE/BLEDevice.h）。
 // 之前用的 NimBLE-Arduino 2.x 在这块 C3 上扫描正常、但 connect 一律
 // 14ms 内失败（status=13），换 Bluedroid 后连接请求能正常发到空中。
+static volatile int s_cccdResult = -1;
+static int cccdWriteCb(uint16_t conn, const struct ble_gatt_error *e, struct ble_gatt_attr *a, void *arg) {
+  s_cccdResult = (e ? e->status : -1);
+  return 0;
+}
+
 static BLEClient *s_client = nullptr;
 static BLERemoteCharacteristic *s_chr = nullptr;
 
@@ -750,10 +761,26 @@ static bool connectBlockingImpl(const char *mac, uint8_t addrType) {
   Serial.printf("[JK] 描述符 %d 个\n", nd);
   bool subN = c->subscribe(true, onNotify, true);
   if (!subN) {
-    vTaskDelay(pdMS_TO_TICKS(500));
+    vTaskDelay(pdMS_TO_TICKS(400));
     if (auto *dm2 = c->getDescriptors()) nd = (int)dm2->size();
     subN = c->subscribe(true, onNotify, true);
     Serial.printf("[JK] 订阅重试 -> %d（描述符 %d）\n", (int)subN, nd);
+  }
+  // 兜底：库的 subscribe()/setNotify() 在"描述符表为空"时会提前返回，
+  // 开启通知的两个字节根本没写到板子上（回调倒是挂上了）。
+  // 这里按标准布局自己算 CCCD 句柄（= 特征值句柄 + 1），直接写 0x0001。
+  if (!subN) {
+    uint16_t cccdH = (uint16_t)(c->getHandle() + 1);
+    uint8_t on[2] = {0x01, 0x00};
+    s_cccdResult = -1;
+    int rc = ble_gattc_write_flat(s_client->getConnId(), cccdH, on, 2, cccdWriteCb, nullptr);
+    uint32_t t0 = millis();
+    while (millis() - t0 < 2000 && s_cccdResult < 0) vTaskDelay(pdMS_TO_TICKS(20));
+    Serial.printf("[JK] 直写 CCCD ffe1=%u cccd=%u rc=%d st=%d\n",
+                  c->getHandle(), cccdH, rc, (int)s_cccdResult);
+    repAddf("CCCD h%d rc%d st%d", cccdH, rc, (int)s_cccdResult);
+    vTaskDelay(pdMS_TO_TICKS(400));
+    subN = (rc == 0 && s_cccdResult == 0);
   }
   Serial.printf("[JK] 通道 %s 描述符=%d 订阅=%d\n", c->getUUID().toString().c_str(), nd, (int)subN);
   repAddf("CH %s dsc%d sub%d", c->getUUID().toString().c_str(), nd, (int)subN);
