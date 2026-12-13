@@ -33,6 +33,7 @@ static int g_cellScreens = 1;
 
 static bool g_dlgOpen = false;
 static bool g_dlgConfirm = false;
+static bool g_abortSent = false;  // 本轮连接是否已经请求过中止
 
 static uint32_t g_retryDelay = RECONNECT_MIN_MS;
 static uint32_t g_retryAt = 0;
@@ -117,6 +118,7 @@ static void doConnect() {
     return;
   }
   Ui::connecting(g_mac, g_attempt + 1);
+  g_abortSent = false;  // 新一轮连接，中止标志清零
   // 连接放到后台任务里做：Bluedroid 一次连接最长要等 30 秒，
   // 在主循环里同步等会把屏幕和按键全卡住。
   JkBms::connectStart(g_mac, g_type);
@@ -421,10 +423,12 @@ void loop() {
         enterRun();
       } else if (r == -1) {
         enterRetry();
-      } else if (millis() - g_connT0 > CONNECT_ABORT_MS) {  // 兜底：连接任务卡死也不会一直等
-        Serial.printf("[APP] 连接超时（%d 秒），强制结束\n", CONNECT_ABORT_MS / 1000);
+      } else if (millis() - g_connT0 > CONNECT_ABORT_MS && !g_abortSent) {
+        // 只请求一次中止，然后等任务自己退出（connectPoll 会返回 -1）。
+        // 千万别删任务：蓝牙栈会去 notify 已删除任务的信号量，直接 panic。
+        Serial.printf("[APP] 连接超时（%d 秒），请求中止\n", CONNECT_ABORT_MS / 1000);
+        g_abortSent = true;
         JkBms::connectAbort();
-        enterRetry();
       }
       break;
     }

@@ -495,6 +495,7 @@ static void dumpServices() {
 
 // ---------------- 连接 ----------------
 static bool connectBlocking(const char *mac, uint8_t addrType);  // 定义在下面
+static volatile bool s_abortReq = false;  // 中止请求（定义在这里，探测循环里要能读到）
 
 bool JkBms::connectTo(const char *mac, uint8_t addrType) {
   return connectBlocking(mac, addrType);
@@ -507,28 +508,39 @@ bool JkBms::connectTo(const char *mac, uint8_t addrType) {
 static volatile int s_connState = 0;  // 0=空闲 1=进行中 2=成功 3=失败
 static char s_connMac[20] = {0};
 static uint8_t s_connType = 0;
-static TaskHandle_t s_connTaskHandle = nullptr;  // 用来强杀卡住的任务
-
+static TaskHandle_t s_connTaskHandle = nullptr;
+// 绝对不能用 vTaskDelete 杀掉连接任务：任务被删之后，蓝牙协议栈收到
+// GAP 断开/连接取消事件还会去 notify 它持有的信号量，访问已释放内存直接 panic
+// （实测：xTaskGenericNotify ← handleGAPEvent ← ble_gap_master_connect_cancelled）。
+// 改成协作式中止：只置标志 + 断开连接，让任务自己走完并退出。
+static volatile bool s_taskAlive = false;
 
 static void connTask(void *param) {
   (void)param;
+  s_taskAlive = true;
   char mac[20];
   strncpy(mac, s_connMac, sizeof(mac) - 1);
   mac[sizeof(mac) - 1] = 0;
   bool ok = connectBlocking(mac, s_connType);
-  s_connState = ok ? 2 : 3;
+  if (s_abortReq) {
+    s_connState = 0;           // 被中止：交给主循环重新发起
+  } else {
+    s_connState = ok ? 2 : 3;
+  }
+  s_taskAlive = false;
   s_connTaskHandle = nullptr;
-  vTaskDelete(NULL);
+  vTaskDelete(NULL);           // 只允许自己删自己
 }
 
 void JkBms::connectStart(const char *mac, uint8_t addrType) {
-  if (s_connState == 1) {  // 上一次还没结束，别再开一个任务
-    Serial.println("[JK] 上一次连接还没结束，跳过本次");
+  if (s_taskAlive) {  // 上一个连接任务还活着，别再开第二个（两个任务抢同一个蓝牙栈必崩）
+    Serial.println("[JK] 上一次连接任务还没退出，跳过本次");
     return;
   }
   strncpy(s_connMac, mac, sizeof(s_connMac) - 1);
   s_connMac[sizeof(s_connMac) - 1] = 0;
   s_connType = addrType;
+  s_abortReq = false;
   s_connState = 1;
   if (xTaskCreate(connTask, "conn", 8192, nullptr, 1, &s_connTaskHandle) != pdPASS) {
     Serial.println("[JK] 连接任务创建失败");
@@ -537,17 +549,17 @@ void JkBms::connectStart(const char *mac, uint8_t addrType) {
   }
 }
 
-// Bluedroid 里有些调用（readValue 等）没有超时，对端不回就永远挂着。
-// 主循环等太久时把任务直接删掉，别让屏幕永远停在"连接中"。
+// 主循环等太久时调用：只"请求"中止，绝不删任务（删了会让蓝牙栈崩）。
+// 断开会把任务里正在等的信号量释放掉，任务自己就能走完退出。
 void JkBms::connectAbort() {
-  if (s_connTaskHandle) {
-    Serial.println("[JK] 连接任务超时，强制结束");
-    Logbuf::printf("连接任务超时，强制结束");
-    vTaskDelete(s_connTaskHandle);
-    s_connTaskHandle = nullptr;
+  if (!s_taskAlive) {
+    s_connState = 0;
+    return;
   }
-  s_connState = 0;
-  JkBms::disconnect();
+  Serial.println("[JK] 请求中止连接");
+  Logbuf::printf("请求中止连接");
+  s_abortReq = true;
+  JkBms::disconnect();   // 让阻塞中的 connect/write 立刻返回错误
 }
 
 int JkBms::connectPoll() {
@@ -560,6 +572,7 @@ int JkBms::connectPoll() {
     s_connState = 0;
     return -1;
   }
+  if (s == 0 && !s_taskAlive) return -1;  // 被中止且任务已退出：可以重新发起
   return 0;
 }
 
@@ -716,7 +729,7 @@ static bool connectBlockingImpl(const char *mac, uint8_t addrType) {
   }
 
   bool got = false;
-  for (int ci = 0; ci < nCand && !got; ci++) {
+  for (int ci = 0; ci < nCand && !got && !s_abortReq; ci++) {
     BLERemoteCharacteristic *c = cands[ci];
     Serial.printf("[JK] 候选#%d = %s\n", ci + 1, c->getUUID().toString().c_str());
     repAddf("CAND #%d %s", ci + 1, c->getUUID().toString().c_str());
@@ -750,7 +763,7 @@ static bool connectBlockingImpl(const char *mac, uint8_t addrType) {
       vTaskDelay(pdMS_TO_TICKS(1200));
       bool w2 = sendRequest(0x96, withResp);
       uint32_t t0 = millis();
-      while (millis() - t0 < 3000 && s_rxBytes == 0) vTaskDelay(pdMS_TO_TICKS(50));
+      while (millis() - t0 < 3000 && s_rxBytes == 0 && !s_abortReq) vTaskDelay(pdMS_TO_TICKS(50));
       Serial.printf("[JK] 探测#%d %s 写=%d/%d 通知=%lu条 收到=%lu字节\n", ci + 1,
                     withResp ? "带响应" : "无响应", (int)w1, (int)w2,
                     (unsigned long)s_rxNotifyCount, (unsigned long)s_rxBytes);
