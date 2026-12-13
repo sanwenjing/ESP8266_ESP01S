@@ -656,15 +656,11 @@ static bool connectBlockingImpl(const char *mac, uint8_t addrType) {
   // 连上以后先把它有什么全打出来：型号/固件不认识时，这是唯一能定条件的证据
   dumpServices();
 
-  // MTU 必须先谈下来：极空一帧 300 字节，一次 notify 发不完；
-  // 很多固件在 MTU 只有 23 时会干脆一个包都不发（写请求收下了，就是不回数据）。
-  bool mtuReq = s_client->setMTU(247);
-  {
-    uint32_t t0 = millis();
-    while (millis() - t0 < 2500 && s_client->getMTU() < 100) vTaskDelay(pdMS_TO_TICKS(50));
-    Serial.printf("[JK] MTU 协商：请求 %d，实际 %u\n", (int)mtuReq, (unsigned)s_client->getMTU());
-    repAddf("MTU req=%d got=%u", (int)mtuReq, (unsigned)s_client->getMTU());
-  }
+  // 不主动改 MTU。跑通的实现（peff74/Arduino-jk-bms）根本不碰 MTU，
+  // 用默认 23 靠分包收 300 字节帧。之前强制 setMTU(247) 之后，
+  // 后面发现描述符直接失败（日志里 dsc0 sub0），订阅就永远建不起来。
+  Serial.printf("[JK] MTU = %u（保持默认，不主动协商）\n", (unsigned)s_client->getMTU());
+  repAddf("MTU=%u (default)", (unsigned)s_client->getMTU());
   vTaskDelay(pdMS_TO_TICKS(300));
 
   // ---------------- 找数据通道并探测 ----------------
@@ -682,6 +678,15 @@ static bool connectBlockingImpl(const char *mac, uint8_t addrType) {
       if (cands[i] == c) return;
     cands[nCand++] = c;
   };
+
+  // 精确取：跑通的实现就是 getService("ffe0")->getCharacteristic("ffe1")，
+  // 比遍历 map 更直接，拿到的对象句柄也更可靠。
+  if (BLERemoteService *se = s_client->getService(BLEUUID((uint16_t)0xFFE0))) {
+    if (BLERemoteCharacteristic *ce = se->getCharacteristic(BLEUUID((uint16_t)0xFFE1))) {
+      pushCand(ce);
+      Serial.println("[JK] 精确命中 FFE0/FFE1");
+    }
+  }
 
   BLERemoteService *svc = nullptr;
   if (svcs) {
@@ -739,9 +744,17 @@ static bool connectBlockingImpl(const char *mac, uint8_t addrType) {
   if (!c) c = cands[0];
   s_chr = c;
 
-  bool subN = c->subscribe(true, onNotify, true);
+  // 先把描述符主动拉一遍（记录几个），再订阅；订阅失败等 500ms 重试一次。
   int nd = -1;
   if (auto *dm = c->getDescriptors()) nd = (int)dm->size();
+  Serial.printf("[JK] 描述符 %d 个\n", nd);
+  bool subN = c->subscribe(true, onNotify, true);
+  if (!subN) {
+    vTaskDelay(pdMS_TO_TICKS(500));
+    if (auto *dm2 = c->getDescriptors()) nd = (int)dm2->size();
+    subN = c->subscribe(true, onNotify, true);
+    Serial.printf("[JK] 订阅重试 -> %d（描述符 %d）\n", (int)subN, nd);
+  }
   Serial.printf("[JK] 通道 %s 描述符=%d 订阅=%d\n", c->getUUID().toString().c_str(), nd, (int)subN);
   repAddf("CH %s dsc%d sub%d", c->getUUID().toString().c_str(), nd, (int)subN);
   vTaskDelay(pdMS_TO_TICKS(500));
