@@ -355,20 +355,26 @@ class ScanCb : public BLEAdvertisedDeviceCallbacks {
       isJK = true;
       why = 1;
     }
+    bool hasServiceFFE0 = dev.isAdvertisingService(BLEUUID((uint16_t)0xFFE0));
     if (!isJK && dev.haveManufacturerData()) {
-      // 极空的厂家数据里 JK(4A4B) 不一定在第 1、2 字节（前面还有公司 ID 和型号字节），
-      // 所以在整段数据里找，别只看开头。
+      // 极空的厂家数据里会带 JK(4A4B)，但**很多无关设备的数据里也会恰好出现这两个字节**
+      // （实测某传感器广播里就有一段 ...34 35 4A 4B 10...）。
+      // 所以单独出现 4A4B 不能当证据，必须和极空的服务 UUID FFE0 同时出现才算。
       String md = dev.getManufacturerData();
       size_t n = md.length();
+      bool hasJK = false;
       for (size_t k = 0; k + 1 < n; k++) {
         if ((uint8_t)md[k] == 0x4A && (uint8_t)md[k + 1] == 0x4B) {
-          isJK = true;
-          why = 2;
+          hasJK = true;
           break;
         }
       }
+      if (hasJK && hasServiceFFE0) {
+        isJK = true;
+        why = 2;
+      }
     }
-    if (!isJK && dev.isAdvertisingService(BLEUUID((uint16_t)0xFFE0))) {
+    if (!isJK && hasServiceFFE0) {
       isJK = true;
       why = 3;
     }
