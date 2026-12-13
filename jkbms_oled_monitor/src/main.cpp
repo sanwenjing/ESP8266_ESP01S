@@ -199,6 +199,7 @@ static void onHold20() {
   g_dlgOpen = true;
   g_dlgConfirm = false;          // 默认停在"取消"，再按 3 秒才真执行
   Serial.println("[APP] open reset dialog");
+  Logbuf::printf("BTN 长按开重置框");
 }
 
 // ---------------- 按键：硬件中断 + 电平诊断 ----------------

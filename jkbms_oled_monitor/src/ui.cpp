@@ -395,6 +395,7 @@ void Ui::resetDialog(bool confirm) {
     u8g2.setDrawColor(1);
   }
   txtC(48, "轻按切换 长按定");
+  u8g2.sendBuffer();  // 框是独立调用的，必须自己把画面送出去，否则屏幕停在上一个画面
 }
 
 // 诊断页：不依赖连接成功，扫到什么就显示什么，用来判断是空口问题还是过滤问题
