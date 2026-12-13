@@ -503,6 +503,7 @@ static char s_connMac[20] = {0};
 static uint8_t s_connType = 0;
 static TaskHandle_t s_connTaskHandle = nullptr;  // 用来强杀卡住的任务
 
+
 static void connTask(void *param) {
   (void)param;
   char mac[20];
@@ -713,20 +714,25 @@ static bool connectBlockingImpl(const char *mac, uint8_t addrType) {
     BLERemoteCharacteristic *c = cands[ci];
     Serial.printf("[JK] 候选#%d = %s\n", ci + 1, c->getUUID().toString().c_str());
     repAddf("CAND #%d %s", ci + 1, c->getUUID().toString().c_str());
-    // 先把通知订阅坐实：registerForNotify 之后再"无响应写"一次 CCCD=0x0001。
-    // 故意用无响应写——带响应写要等对方 ACK，对端不回就会一直阻塞。
-    c->registerForNotify(onNotify, true, true);
-    {
-      BLERemoteDescriptor *ccd = c->getDescriptor(BLEUUID((uint16_t)0x2902));
-      bool cw = false;
-      if (ccd) {
-        uint8_t on[2] = {0x01, 0x00};
-        cw = ccd->writeValue(on, 2, false);
+    // 订阅通知。这里必须自己确认 CCCD 到底在不在：
+    // 这个库的 setNotify() 在找不到 CCCD 时会**假成功**（记条警告就 return true），
+    // 于是"订阅"看着做了、实际一个字节也不会来。先查描述符，再显式订。
+    bool subN = c->subscribe(true, onNotify, true);   // 先按"通知"订（内部会检索描述符）
+    bool subI = false;
+    if (!subN) subI = c->subscribe(false, onNotify, true);  // 不行再按"指示"订
+    int nd = -1;
+    bool hasCccd = false;
+    if (auto *dm = c->getDescriptors()) {
+      nd = (int)dm->size();
+      for (auto &kd : *dm) {
+        Serial.printf("[JK]   描述符 %s\n", kd.first.c_str());
+        if (kd.first.find("2902") != std::string::npos) hasCccd = true;
       }
-      Serial.printf("[JK] CAND#%d CCCD写=%d\n", ci + 1, (int)cw);
-      repAddf("CAND #%d CCCD=%d", ci + 1, (int)cw);
     }
-    vTaskDelay(pdMS_TO_TICKS(300));
+    Serial.printf("[JK] CAND#%d 描述符=%d CCCD=%d 通知=%d 指示=%d\n", ci + 1, nd, (int)hasCccd,
+                  (int)subN, (int)subI);
+    repAddf("CAND #%d dsc%d cccd%d n%d i%d", ci + 1, nd, (int)hasCccd, (int)subN, (int)subI);
+    vTaskDelay(pdMS_TO_TICKS(600));
     for (int wr = 0; wr < 2 && !got; wr++) {
       const bool withResp = (wr == 1);
       s_chr = c;
