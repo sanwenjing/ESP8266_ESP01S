@@ -6,6 +6,8 @@
 //   按住 3 秒   -> 列表里确认选中；对话框里执行当前选项
 //   按住 20 秒  -> 已连接时叫出"重置连接"确认框（默认停在 CANCEL）
 #include <Arduino.h>
+#include <esp_task_wdt.h>
+#include <esp_system.h>
 
 #include "config.h"
 #include "jkbms.h"
@@ -359,11 +361,27 @@ void setup() {
   delay(300);
   Serial.printf("\n== JK-BMS OLED monitor v%s ==\n", FW_VERSION);
 
+  // 看门狗：主循环一旦卡住超过 15 秒就自动重启，别让板子永远僵在那儿。
+  {
+    esp_task_wdt_config_t cfg = {};
+    cfg.timeout_ms = 15000;
+    cfg.idle_core_mask = 0;      // 只盯主循环，不盯 idle
+    cfg.trigger_panic = true;
+    esp_err_t e = esp_task_wdt_init(&cfg);
+    if (e != ESP_OK) {
+      // 已经初始化过了，直接改超时
+      esp_task_wdt_reconfigure(&cfg);
+    }
+    esp_task_wdt_add(NULL);
+  }
+
   btnSetup();
   Ui::begin();
   JkBms::begin();
   Logbuf::begin();
-  Logbuf::printf("BOOT v%s", FW_VERSION);
+  // 记下这次是怎么启动起来的：1=上电 3=软件重启 4=崩溃 5/6/7=看门狗 9=掉电
+  Serial.printf("[BOOT] 复位原因=%d\n", (int)esp_reset_reason());
+  Logbuf::printf("BOOT v%s rst=%d", FW_VERSION, (int)esp_reset_reason());
 
   g_hasTarget = Settings::load(g_mac, sizeof(g_mac), g_name, sizeof(g_name), &g_type);
   if (g_hasTarget) {
@@ -377,6 +395,7 @@ void setup() {
 }
 
 void loop() {
+  esp_task_wdt_reset();  // 每圈喂狗：真卡住不喂，15 秒后自动重启
   pollButton();
   Logbuf::tick();
   JkBms::loop();
