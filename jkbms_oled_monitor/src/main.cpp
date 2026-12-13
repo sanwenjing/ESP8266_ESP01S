@@ -341,8 +341,8 @@ void loop() {
         enterRun();
       } else if (r == -1) {
         enterRetry();
-      } else if (millis() - g_connT0 > 45000) {  // 兜底：连接任务卡死也不会一直等
-        Serial.println("[APP] 连接超时（45 秒），强制结束");
+      } else if (millis() - g_connT0 > CONNECT_ABORT_MS) {  // 兜底：连接任务卡死也不会一直等
+        Serial.printf("[APP] 连接超时（%d 秒），强制结束\n", CONNECT_ABORT_MS / 1000);
         JkBms::connectAbort();
         enterRetry();
       }

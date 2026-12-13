@@ -1,7 +1,7 @@
 #pragma once
 
 // ======== 版本 ========
-#define FW_VERSION "0.5.9"
+#define FW_VERSION "0.5.10"
 
 // ======== 引脚 ========
 // 屏幕排针顺序 GND / VCC / SCL / SDA，按顺序接
@@ -31,6 +31,7 @@
 #define RECONNECT_MIN_MS   6000
 #define RECONNECT_MAX_MS   30000
 #define CONNECT_TIMEOUT_S  12     // 单次连接超时（弱信号握手慢，别设太短）
+#define CONNECT_ABORT_MS   15000  // 连接任务卡住多少毫秒就强制结束（实测连上只要 0.5 秒）
 #define SPLASH_MS          1500
 
 // ======== 极空识别 ========
