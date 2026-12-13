@@ -266,13 +266,16 @@ static void pollButton() {
                   s_btnLvl2, (unsigned long)s_btnEdgeCount);
   }
 
-  bool raw = (s_btnIsrLevel == 0);
+  // 直接读引脚：不用中断里的瞬时值。这颗按键接触抖动很厉害（实测 2 秒内 30+ 次边沿），
+  // 只有"电平连续稳定 60ms"才算数，否则松手动作会被抖动吃掉，短按永远不触发。
+  bool raw = (digitalRead(PIN_BUTTON) == LOW) || (digitalRead(PIN_BUTTON2) == LOW);
 
-  if (raw != btnRawLast) {
+  if (raw != btnRawLast) {   // 刚发生变化，等它稳住
     btnRawLast = raw;
     btnRawSince = now;
+    return;
   }
-  if (now - btnRawSince < BTN_DEBOUNCE_MS) return;
+  if (now - btnRawSince < 60) return;   // 还在抖动窗口里
 
   if (raw == btnStable) {
     if (btnStable) {
@@ -289,15 +292,18 @@ static void pollButton() {
     return;
   }
 
+  bool pressed = raw;
+  uint32_t sinceEdge = btnRawSince;  // 这次稳定变化的起点
   btnStable = raw;
-  if (raw) {
-    btnDownAt = s_btnEdgeMs ? s_btnEdgeMs : now;  // 用中断时间戳，主循环慢也不影响长按计时
+  if (pressed) {
+    btnDownAt = sinceEdge;
     btnIsDown = true;
     hold3Done = false;
     hold20Done = false;
   } else {
     btnIsDown = false;
-    if (!hold3Done && (now - btnDownAt) <= BTN_SHORT_MAX_MS) onShortPress();
+    uint32_t d = now - btnDownAt;
+    if (!hold3Done && d <= BTN_SHORT_MAX_MS) onShortPress();
   }
 }
 

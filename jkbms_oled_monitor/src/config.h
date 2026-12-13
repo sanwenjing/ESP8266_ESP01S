@@ -1,7 +1,7 @@
 #pragma once
 
 // ======== 版本 ========
-#define FW_VERSION "0.5.22"
+#define FW_VERSION "0.5.23"
 
 // ======== 引脚 ========
 // 屏幕排针顺序 GND / VCC / SCL / SDA，按顺序接
@@ -19,7 +19,7 @@
 
 // ======== 按键时长 ========
 #define BTN_DEBOUNCE_MS   25
-#define BTN_SHORT_MAX_MS  800
+#define BTN_SHORT_MAX_MS  1200    // 抖
 #define BTN_HOLD3_MS      2000   // 确认/选设备的长按阈值
 #define BTN_HOLD_RESET_MS 10000   // 按住多久叫出"是否重置"
 
