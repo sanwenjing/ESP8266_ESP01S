@@ -423,6 +423,12 @@ static void pollUartCmd() {
       s_cmdOverflow = false;
     } else if (c == ' ' || c == '\t') {
       // 忽略空白
+    } else if (c < 0x20 || c > 0x7E) {
+      // 非可打印字节 = 噪声。ESP8266 上电时会以 74880 波特率吐一段启动日志，
+      // C3 按 115200 收到的就是这种乱码，没有换行，会把命令缓冲塞满。
+      // 直接清空，不要让它累积成"超长行"。
+      s_cmdLen = 0;
+      s_cmdOverflow = false;
     } else if (s_cmdLen < sizeof(s_cmdBuf) - 1) {
       s_cmdBuf[s_cmdLen++] = (char)c;
     } else {

@@ -9,6 +9,11 @@ static uint32_t s_dropBytes = 0;
 void jkLogInit() {
   // UART0：C3 的 UART0 默认脚就是 GPIO21(TX) / GPIO20(RX)，与 USB-JTAG(18/19) 不冲突。
   Serial0.begin(UART_BRIDGE_BAUD, SERIAL_8N1, PIN_UART_RX, PIN_UART_TX);
+
+  // 上电时 ESP-01 会以 74880 波特率吐一段启动日志，我们按 115200 收到的是乱码。
+  // 开机先把 RX 缓冲清干净，别让这段噪声挤掉第一批命令。
+  delay(600);
+  while (Serial0.available() > 0) Serial0.read();
 }
 
 uint32_t jkLogDropped() { return s_dropBytes; }
