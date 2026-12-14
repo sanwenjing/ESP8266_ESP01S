@@ -88,6 +88,7 @@ static bool isAsciiRun(const uint8_t *p, int len) {
 // 只需改 makeLayout() 里的数字（串口日志会打印原始帧，能直接对出来）。
 struct Layout {
   int cells;
+  float tvScale;   // 总压单位：0.001V 或 0.01V
   int avg, delta, maxc, minc, res, tv, pw, cur;
   int t1, t2, tmos, warn, bcur, bact, soc;
   int capr, capn, cyc, cycc, mchg, mdsg, balact;
@@ -96,6 +97,7 @@ struct Layout {
 static Layout makeLayout(int shift, int cells) {
   Layout l;
   l.cells = cells;
+  l.tvScale = 0.001f;
   l.avg = 58 + shift;
   l.delta = 60 + shift;
   l.maxc = 62 + shift;
@@ -118,6 +120,47 @@ static Layout makeLayout(int shift, int cells) {
   l.mchg = 166 + shift;
   l.mdsg = 167 + shift;
   l.balact = 191 + shift;
+  return l;
+}
+
+// BD 系列（实测 JK_BD6A24S4PD / hw=20H / sw=20.11）的真实布局。
+// 这份不是从别处抄的表，是拿 300 字节真帧逐字节对出来的：
+//   单体   6..53     每 2 字节 mV
+//   平均   74        3327mV
+//   压差   76        2mV
+//   总压   234       u16，单位 0.01V（5322 -> 53.22V）
+//   T1     198       i16 0.1℃（257 -> 25.7）
+//   T2     214       i16 0.1℃（256 -> 25.6）
+//   MOS    196       i16 0.1℃（353 -> 35.3）
+//   SOC    182       u8（60 -> 60%）
+// 电流还没实测确认（抓帧时电池静止，全帧找不到非零电流），先按 230 暂定，
+// 日志里会把候选原始值打出来，等带电运行时再校准。
+static Layout makeLayoutBD() {
+  Layout l;
+  l.cells = 24;
+  l.tvScale = 0.01f;
+  l.avg = 74;
+  l.delta = 76;
+  l.maxc = 78;
+  l.minc = 79;
+  l.res = 80;
+  l.tv = 234;
+  l.pw = 226;
+  l.cur = 230;
+  l.t1 = 198;
+  l.t2 = 214;
+  l.tmos = 196;
+  l.warn = 212;
+  l.bcur = 200;
+  l.bact = 202;
+  l.soc = 182;
+  l.capr = 184;
+  l.capn = 188;
+  l.cyc = 246;
+  l.cycc = 250;
+  l.mchg = 210;
+  l.mdsg = 211;
+  l.balact = 190;
   return l;
 }
 
@@ -152,8 +195,8 @@ static void parseCell(const uint8_t *f, const Layout &l, BmsData &d) {
   d.minCellNo = mnNo;
   d.maxCellNo = mxNo;
 
-  d.rawTotalVoltage = rd16(f + l.tv) * 0.001f;
-  // 有些固件总压是 0.01V 一格，用单体求和反推一次
+  d.rawTotalVoltage = rd16(f + l.tv) * l.tvScale;
+  // 兜底：单位猜错时，用单体求和反推一次
   if (d.packVoltage > 1.0f && d.rawTotalVoltage < d.packVoltage * 0.5f) {
     d.rawTotalVoltage = rd16(f + l.tv) * 0.01f;
   }
@@ -227,12 +270,16 @@ static void handleFrame(const uint8_t *f) {
       jkLogf("[JK] dev vendor=%s hw=%s sw=%s up=%us\n", info.vendor, info.hw, info.sw,
                     (unsigned)info.uptimeS);
     } else {
-      Layout l = (type == 0x03) ? makeLayout(16, 32) : makeLayout(0, 24);
+      Layout l = (type == 0x03) ? makeLayout(16, 32) : makeLayoutBD();
       d.infoType = type;
       parseCell(f, l, d);
       portENTER_CRITICAL(&s_mux);
       s_data = d;
       portEXIT_CRITICAL(&s_mux);
+      if (s_frames < 3) {
+        jkLogf("[JK] DBG u32@226=%d u32@230=%d u16@234=%u soc@182=%u\n",
+                      (int)rd32(f + 226), (int)rd32(f + 230), (unsigned)rd16(f + 234), (unsigned)f[182]);
+      }
       jkLogf("[JK] cells=%u soc=%u%% U=%.2fV(raw %.2f) I=%+.2fA d=%umV T=%.1f/%.1f/%.1f\n",
                     (unsigned)d.cellCount, d.soc, d.packVoltage, d.rawTotalVoltage, d.currentA,
                     (unsigned)d.deltaMv, d.t1, d.t2, d.tMos);
@@ -680,8 +727,6 @@ static bool connectBlockingImpl(const char *mac, uint8_t addrType) {
   // 这里不再"猜一种写法"，而是把候选特征 × 两种写方式挨个试一遍，
   // 每种组合都记一条日志（写成功没、收到几条通知、多少字节）。
   // 上车跑一次，日志就能告诉我们卡在哪一步。
-  std::map<std::string, BLERemoteService *> *svcs = s_client->getServices();
-
   BLERemoteCharacteristic *cands[4] = {nullptr, nullptr, nullptr, nullptr};
   int nCand = 0;
   auto pushCand = [&](BLERemoteCharacteristic *c) {
@@ -691,13 +736,33 @@ static bool connectBlockingImpl(const char *mac, uint8_t addrType) {
     cands[nCand++] = c;
   };
 
-  // 精确取：跑通的实现就是 getService("ffe0")->getCharacteristic("ffe1")，
-  // 比遍历 map 更直接，拿到的对象句柄也更可靠。
-  if (BLERemoteService *se = s_client->getService(BLEUUID((uint16_t)0xFFE0))) {
-    if (BLERemoteCharacteristic *ce = se->getCharacteristic(BLEUUID((uint16_t)0xFFE1))) {
-      pushCand(ce);
-      jkLogLine("[JK] 精确命中 FFE0/FFE1");
+  // 重连时 Bluedroid 常常第一次服务发现只拿到"服务"，拿不到特征
+  // （日志现象：服务 4 个，但 FFE0 下没有 FFE1，于是判定"没有可用特征"）。
+  // 这里最多试 6 次，每次重新 getServices()，直到 FFE1 出现为止。
+  std::map<std::string, BLERemoteService *> *svcs = nullptr;
+  BLERemoteCharacteristic *ffe1 = nullptr;
+  for (int att = 0; att < 6 && !ffe1; att++) {
+    if (att) vTaskDelay(pdMS_TO_TICKS(300));
+    svcs = s_client->getServices();  // 内部会 clearServices() 后重新搜索
+    if (!svcs) continue;
+    for (auto &kv : *svcs) {
+      if (!kv.second) continue;
+      if (!kv.second->getUUID().equals(BLEUUID((uint16_t)0xFFE0))) continue;
+      std::map<std::string, BLERemoteCharacteristic *> *chrs = kv.second->getCharacteristics();
+      if (!chrs) continue;
+      for (auto &kc : *chrs) {
+        if (kc.second && kc.second->getUUID().equals(BLEUUID((uint16_t)0xFFE1))) {
+          ffe1 = kc.second;
+          break;
+        }
+      }
     }
+    jkLogf("[JK] 找 FFE1 第 %d 次 -> %s（服务 %d 个）\n", att + 1, ffe1 ? "找到" : "没有",
+                  (int)(svcs ? svcs->size() : 0));
+  }
+  if (ffe1) {
+    pushCand(ffe1);
+    jkLogLine("[JK] 精确命中 FFE0/FFE1");
   }
 
   BLERemoteService *svc = nullptr;
