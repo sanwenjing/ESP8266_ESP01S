@@ -1,7 +1,7 @@
 #pragma once
 
 // ======== 版本 ========
-#define FW_VERSION "0.5.26"
+#define FW_VERSION "0.6.0"
 
 // ======== 引脚 ========
 // 屏幕排针顺序 GND / VCC / SCL / SDA，按顺序接
@@ -49,3 +49,11 @@
 
 // 串口打印原始帧（调试字段偏移时打开，稳定后可关）
 #define DUMP_FRAMES 1
+
+// ======== 串口桥（ESP-01 / MQTT） ========
+// UART0 与 USB 日志双路并行：USB 用于现场烧录，UART0 接 ESP-01 透明桥。
+// C3 的 UART0 默认脚 = GPIO21(TX) / GPIO20(RX)，与 USB-JTAG(18/19) 不冲突。
+#define UART_BRIDGE_BAUD     115200
+#define PIN_UART_TX          21
+#define PIN_UART_RX          20
+#define UART_BRIDGE_WAIT_MS  50     // UART0 缓冲满时最多等这么久，超时按行丢弃并计数

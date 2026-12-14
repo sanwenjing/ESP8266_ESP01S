@@ -6,6 +6,7 @@
 //   按住 3 秒   -> 列表里确认选中；对话框里执行当前选项
 //   按住 20 秒  -> 已连接时叫出"重置连接"确认框（默认停在 CANCEL）
 #include <Arduino.h>
+#include "jklog.h"
 #include <esp_task_wdt.h>
 #include <esp_system.h>
 
@@ -73,7 +74,7 @@ static void enterRun() {
   g_attempt = 0;
   g_dlgOpen = false;
   setState(ST_RUN);
-  Serial.println("[APP] connected -> RUN");
+  jkLogLine("[APP] connected -> RUN");
   Logbuf::printf("STATE RUN");
 }
 
@@ -82,7 +83,7 @@ static void enterRetry() {
   g_attempt++;
   setState(ST_RETRY);
   g_retryAt = millis() + g_retryDelay;
-  Serial.printf("[APP] retry #%d in %lums\n", g_attempt, (unsigned long)g_retryDelay);
+  jkLogf("[APP] retry #%d in %lums\n", g_attempt, (unsigned long)g_retryDelay);
   if (g_retryDelay < RECONNECT_MAX_MS) {
     g_retryDelay *= 2;
     if (g_retryDelay > RECONNECT_MAX_MS) g_retryDelay = RECONNECT_MAX_MS;
@@ -93,7 +94,7 @@ static void afterScan() {
   g_listSel = 0;
   g_retryAt = millis() + 5000;
   setState(ST_LIST);
-  Serial.printf("[APP] 扫描结束：设备 %d 台，极空 %d 台\n", JkBms::scanCount(),
+  jkLogf("[APP] 扫描结束：设备 %d 台，极空 %d 台\n", JkBms::scanCount(),
                 JkBms::scanJkCount());
   if (JkBms::scanCount() == 0) {
     Ui::noDevice(JkBms::scanCount(), JkBms::scanJkCount());
@@ -129,7 +130,7 @@ static void doConnect() {
 }
 
 static void applyResetConfirm() {
-  Serial.println("[APP] reset saved link");
+  jkLogLine("[APP] reset saved link");
   JkBms::connectAbort();
   Settings::clear();
   g_hasTarget = false;
@@ -149,7 +150,7 @@ static void applyResetConfirm() {
 static void render();
 
 static void onShortPress() {
-  Serial.printf("[BTN] 轻按 st=%d dlg=%d confirm=%d\n", (int)st, (int)g_dlgOpen, (int)g_dlgConfirm);
+  jkLogf("[BTN] 轻按 st=%d dlg=%d confirm=%d\n", (int)st, (int)g_dlgOpen, (int)g_dlgConfirm);
   Logbuf::printf("短按 st%d dlg%d c%d", (int)st, (int)g_dlgOpen, (int)g_dlgConfirm);
   if (g_dlgOpen) {
     g_dlgConfirm = !g_dlgConfirm;
@@ -189,7 +190,7 @@ static void onHold3() {
     // 识别不出型号也允许连：连上后会把对端的服务/特征全列到串口，
     // 这就是“到底该按什么条件认设备”的依据。
     if (!it->isJk) {
-      Serial.printf("[APP] %s 未判定为极空，仍按用户选择尝试连接\n", it->mac);
+      jkLogf("[APP] %s 未判定为极空，仍按用户选择尝试连接\n", it->mac);
     }
     strncpy(g_mac, it->mac, sizeof(g_mac) - 1);
     strncpy(g_name, it->name, sizeof(g_name) - 1);
@@ -199,7 +200,7 @@ static void onHold3() {
     g_hasTarget = true;
     g_attempt = 0;
     g_retryDelay = RECONNECT_MIN_MS;
-    Serial.printf("[APP] select %s (%s) type=%u\n", g_name, g_mac, g_type);
+    jkLogf("[APP] select %s (%s) type=%u\n", g_name, g_mac, g_type);
     doConnect();
   }
 }
@@ -209,7 +210,7 @@ static void onHold20() {
   if (g_dlgOpen) return;         // 框已经开着，别重复开
   g_dlgOpen = true;
   g_dlgConfirm = false;          // 默认停在"取消"，再按 3 秒才真执行
-  Serial.println("[APP] open reset dialog");
+  jkLogLine("[APP] open reset dialog");
   Logbuf::printf("BTN 长按开重置框");
 }
 
@@ -243,7 +244,7 @@ static void btnSetup() {
   s_btnIsrLevel = (s_btnLvl1 == 0 || s_btnLvl2 == 0) ? 0 : 1;
   attachInterrupt(digitalPinToInterrupt(PIN_BUTTON), btnISR, CHANGE);
   attachInterrupt(digitalPinToInterrupt(PIN_BUTTON2), btnISR, CHANGE);
-  Serial.printf("[BTN] GPIO%d=%d GPIO%d=%d（1=松开 0=按下）\n", PIN_BUTTON, s_btnLvl1, PIN_BUTTON2,
+  jkLogf("[BTN] GPIO%d=%d GPIO%d=%d（1=松开 0=按下）\n", PIN_BUTTON, s_btnLvl1, PIN_BUTTON2,
                 s_btnLvl2);
   Logbuf::printf("BTN g%d=%d g%d=%d", PIN_BUTTON, (int)s_btnLvl1, PIN_BUTTON2, (int)s_btnLvl2);
 }
@@ -257,14 +258,14 @@ static void pollButton() {
     s_btnLastSeenEdges = s_btnEdgeCount;
     if (now - s_btnLogMs > 80) {
       s_btnLogMs = now;
-      Serial.printf("[BTN] 边沿 #%lu 电平=%d\n", (unsigned long)s_btnEdgeCount, s_btnIsrLevel);
+      jkLogf("[BTN] 边沿 #%lu 电平=%d\n", (unsigned long)s_btnEdgeCount, s_btnIsrLevel);
       Logbuf::printf("BTN edge%lu lvl%d", (unsigned long)s_btnEdgeCount, s_btnIsrLevel);
     }
   }
   // 每 10 秒报一次电平：电平一直是 1 说明按键没被按下或没接线
   if (now - s_btnHbMs >= 10000) {
     s_btnHbMs = now;
-    Serial.printf("[BTN] 心跳 GPIO%d=%d GPIO%d=%d 边沿=%lu\n", PIN_BUTTON, s_btnLvl1, PIN_BUTTON2,
+    jkLogf("[BTN] 心跳 GPIO%d=%d GPIO%d=%d 边沿=%lu\n", PIN_BUTTON, s_btnLvl1, PIN_BUTTON2,
                   s_btnLvl2, (unsigned long)s_btnEdgeCount);
   }
 
@@ -282,14 +283,14 @@ static void pollButton() {
       btnIsDown = true;
       hold3Done = false;
       hold20Done = false;
-      Serial.println("[BTN] 按下");
+      jkLogLine("[BTN] 按下");
     }
   } else if (btnPressed && now - btnLastLow > RELEASE_MS) {
     // 真松手：按压时长算到"最后一个低电平"，抖动不会把时长拉长
     btnPressed = false;
     btnIsDown = false;
     uint32_t d = btnLastLow - btnDownAt;
-    Serial.printf("[BTN] 松开 时长%ums hold3=%d\n", d, (int)hold3Done);
+    jkLogf("[BTN] 松开 时长%ums hold3=%d\n", d, (int)hold3Done);
     if (!hold3Done && d <= BTN_SHORT_MAX_MS) onShortPress();
   }
 
@@ -370,10 +371,71 @@ static void render() {
 }
 
 // ---------------- 生命周期 ----------------
+// ---------------- 串口桥命令 ----------------
+// ESP-01 桥把 MQTT 下行消息原样写进 UART0，这里解析成动作。
+// 约定：单字符 + 换行。只认下面几条，其余字节一律忽略并打印一行——
+// 桥上万一有人乱发东西，绝不能让板子重启或改状态。
+static char s_cmdBuf[48];
+static uint8_t s_cmdLen = 0;
+static bool s_cmdOverflow = false;
+
+static void pollUartCmd() {
+  while (Serial0.available() > 0) {
+    int c = Serial0.read();
+    if (c < 0) break;
+
+    if (c == '\n' || c == '\r') {
+      if (s_cmdLen > 0 && !s_cmdOverflow) {
+        s_cmdBuf[s_cmdLen] = 0;
+        char cc = (char)toupper((unsigned char)s_cmdBuf[0]);
+        switch (cc) {
+          case 'R':
+            jkLogLine("[CMD] R ok 复位蓝牙连接");
+            enterRetry();
+            break;
+          case 'S':
+            jkLogLine("[CMD] S ok 重新扫描");
+            startScan();
+            break;
+          case 'D':
+            jkLogLine("[CMD] D ok 导出日志");
+            Logbuf::dumpSerial();
+            break;
+          case 'X':
+            jkLogLine("[CMD] X ok 重启");
+            delay(120);
+            ESP.restart();
+            break;
+          case '?':
+            jkLogf("[CMD] ? ok st=%d rssi=%d 帧=%lu 坏帧=%lu 丢=%lu\n", (int)st,
+                          (int)JkBms::rssi(), (unsigned long)JkBms::frameCount(),
+                          (unsigned long)JkBms::frameErrorCount(),
+                          (unsigned long)jkLogDropped());
+            break;
+          default:
+            jkLogf("[CMD] 忽略 '%s'\n", s_cmdBuf);
+            break;
+        }
+      } else if (s_cmdOverflow) {
+        jkLogLine("[CMD] 超长行已丢弃");
+      }
+      s_cmdLen = 0;
+      s_cmdOverflow = false;
+    } else if (c == ' ' || c == '\t') {
+      // 忽略空白
+    } else if (s_cmdLen < sizeof(s_cmdBuf) - 1) {
+      s_cmdBuf[s_cmdLen++] = (char)c;
+    } else {
+      s_cmdOverflow = true;  // 超过 47 字节：丢到下一个换行为止
+    }
+  }
+}
+
 void setup() {
   Serial.begin(115200);
+  jkLogInit();            // 第二路日志：UART0 -> ESP-01 串口桥
   delay(300);
-  Serial.printf("\n== JK-BMS OLED monitor v%s ==\n", FW_VERSION);
+  jkLogf("\n== JK-BMS OLED monitor v%s ==\n", FW_VERSION);
 
   // 看门狗：主循环一旦卡住超过 15 秒就自动重启，别让板子永远僵在那儿。
   {
@@ -394,14 +456,14 @@ void setup() {
   JkBms::begin();
   Logbuf::begin();
   // 记下这次是怎么启动起来的：1=上电 3=软件重启 4=崩溃 5/6/7=看门狗 9=掉电
-  Serial.printf("[BOOT] 复位原因=%d\n", (int)esp_reset_reason());
+  jkLogf("[BOOT] 复位原因=%d\n", (int)esp_reset_reason());
   Logbuf::printf("BOOT v%s rst=%d", FW_VERSION, (int)esp_reset_reason());
 
   g_hasTarget = Settings::load(g_mac, sizeof(g_mac), g_name, sizeof(g_name), &g_type);
   if (g_hasTarget) {
-    Serial.printf("[APP] saved target %s (%s) type=%u\n", g_name, g_mac, g_type);
+    jkLogf("[APP] saved target %s (%s) type=%u\n", g_name, g_mac, g_type);
   } else {
-    Serial.println("[APP] no saved target, will scan");
+    jkLogLine("[APP] no saved target, will scan");
   }
 
   Ui::splash(g_hasTarget ? g_mac : nullptr);
@@ -411,6 +473,7 @@ void setup() {
 void loop() {
   esp_task_wdt_reset();  // 每圈喂狗：真卡住不喂，15 秒后自动重启
   pollButton();
+  pollUartCmd();          // 串口桥下行命令（R/S/D/X/?）
   Logbuf::tick();
   JkBms::loop();
 
@@ -438,7 +501,7 @@ void loop() {
       } else if (millis() - g_connT0 > CONNECT_ABORT_MS && !g_abortSent) {
         // 只请求一次中止，然后等任务自己退出（connectPoll 会返回 -1）。
         // 千万别删任务：蓝牙栈会去 notify 已删除任务的信号量，直接 panic。
-        Serial.printf("[APP] 连接超时（%d 秒），请求中止\n", CONNECT_ABORT_MS / 1000);
+        jkLogf("[APP] 连接超时（%d 秒），请求中止\n", CONNECT_ABORT_MS / 1000);
         g_abortSent = true;
         JkBms::connectAbort();
       }
@@ -451,7 +514,7 @@ void loop() {
       } else if (JkBms::frameCount() == 0 && millis() - stSince > 60000) {
         // 连上了却 60 秒一帧都没有：保护板接受了连接但不发数据。
         // 一直挂着更没戏，主动断开重连一次，有机会换到一个"愿意服务"的连接。
-        Serial.println("[APP] 连上 60 秒无数据，主动断开重连");
+        jkLogLine("[APP] 连上 60 秒无数据，主动断开重连");
         Logbuf::printf("RUN 60s 无帧，重连");
         enterRetry();
       } else {

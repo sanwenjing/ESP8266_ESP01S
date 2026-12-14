@@ -1,5 +1,6 @@
 #include "logbuf.h"
 
+#include "jklog.h"
 #include <Preferences.h>
 #include <stdarg.h>
 #include <string.h>
@@ -77,7 +78,7 @@ void flush() {
     // 空间不够时会返回 0。先腾掉这个槽再写一次，别让日志悄悄消失。
     prefs.remove(key);
     wrote = prefs.putBytes(key, buf, blen);
-    if (wrote == 0) Serial.println("[LOG] NVS 写入失败，日志可能丢失");
+    if (wrote == 0) jkLogLine("[LOG] NVS 写入失败，日志可能丢失");
   }
   nextSlot = (nextSlot + 1) % kSlots;
   if (filled < kSlots) filled++;
@@ -102,12 +103,12 @@ void printf(const char *fmt, ...) {
 }
 
 void dumpSerial() {
-  Serial.println();
-  Serial.println("========== 历史日志开始 ==========");
+  jkLogLine();
+  jkLogLine("========== 历史日志开始 ==========");
   if (!ready) {
-    Serial.println("(日志未挂载)");
+    jkLogLine("(日志未挂载)");
   } else if (filled == 0 && blen == 0) {
-    Serial.println("(还没有记录)");
+    jkLogLine("(还没有记录)");
   } else {
     // 先把内存里没落盘的也写进去，保证顺序完整
     flush();
@@ -121,18 +122,18 @@ void dumpSerial() {
       if (!tmp) continue;
       size_t got = prefs.getBytes(key, tmp, len);
       tmp[got] = 0;
-      Serial.write(tmp, got);
+      jkLogWrite((const uint8_t *)tmp, got);
       free(tmp);
     }
   }
-  Serial.println("========== 历史日志结束 ==========");
+  jkLogLine("========== 历史日志结束 ==========");
 
   // 两份连接报告单独打出来：这是判断"连不上/收不到数"的第一手材料
   if (ready) {
     dumpOneReport("rpt", "---------- 最近一次【连接成功】报告 ----------");
     dumpOneReport("rpf", "---------- 最近一次【连接失败】报告 ----------");
   }
-  Serial.println();
+  jkLogLine();
 }
 
 // ---------------- 连接报告（独立 key，不被滚动日志冲掉） ----------------
@@ -160,9 +161,9 @@ static void dumpOneReport(const char *key, const char *title) {
   if (!tmp) return;
   size_t got = prefs.getBytes(key, tmp, len);
   tmp[got] = 0;
-  Serial.println(title);
-  Serial.write(tmp, got);
-  Serial.println("--------------------------------------");
+  jkLogLine(title);
+  jkLogWrite((const uint8_t *)tmp, got);
+  jkLogLine("--------------------------------------");
   free(tmp);
 }
 

@@ -1,5 +1,6 @@
 #include "jkbms.h"
 
+#include "jklog.h"
 #include <BLEAdvertisedDevice.h>
 #include <BLEClient.h>
 #include <BLEDevice.h>
@@ -170,7 +171,7 @@ static void parseCell(const uint8_t *f, const Layout &l, BmsData &d) {
     // 偏移不对的典型症状：随手兜底，同时串口报警
     if (!s_warnedShift) {
       s_warnedShift = true;
-      Serial.printf("[JK] WARN soc=%u 超出 0..100，字段偏移可能不匹配本机固件\n", soc);
+      jkLogf("[JK] WARN soc=%u 超出 0..100，字段偏移可能不匹配本机固件\n", soc);
     }
     soc = 100;
   }
@@ -196,12 +197,12 @@ static void parseDevice(const uint8_t *f, BmsDeviceInfo &o) {
 
 static void dumpFrame(const uint8_t *f, uint32_t idx) {
 #if DUMP_FRAMES
-  Serial.printf("[JK] ---- frame #%u type=0x%02X ----\n", idx, f[4]);
+  jkLogf("[JK] ---- frame #%u type=0x%02X ----\n", idx, f[4]);
   for (int i = 0; i < FRAME_LEN; i++) {
-    Serial.printf("%02X ", f[i]);
-    if ((i & 31) == 31) Serial.println();
+    jkLogf("%02X ", f[i]);
+    if ((i & 31) == 31) jkLogLine();
   }
-  if (FRAME_LEN & 31) Serial.println();
+  if (FRAME_LEN & 31) jkLogLine();
 #endif
 }
 
@@ -223,7 +224,7 @@ static void handleFrame(const uint8_t *f) {
       portENTER_CRITICAL(&s_mux);
       s_info = info;
       portEXIT_CRITICAL(&s_mux);
-      Serial.printf("[JK] dev vendor=%s hw=%s sw=%s up=%us\n", info.vendor, info.hw, info.sw,
+      jkLogf("[JK] dev vendor=%s hw=%s sw=%s up=%us\n", info.vendor, info.hw, info.sw,
                     (unsigned)info.uptimeS);
     } else {
       Layout l = (type == 0x03) ? makeLayout(16, 32) : makeLayout(0, 24);
@@ -232,7 +233,7 @@ static void handleFrame(const uint8_t *f) {
       portENTER_CRITICAL(&s_mux);
       s_data = d;
       portEXIT_CRITICAL(&s_mux);
-      Serial.printf("[JK] cells=%u soc=%u%% U=%.2fV(raw %.2f) I=%+.2fA d=%umV T=%.1f/%.1f/%.1f\n",
+      jkLogf("[JK] cells=%u soc=%u%% U=%.2fV(raw %.2f) I=%+.2fA d=%umV T=%.1f/%.1f/%.1f\n",
                     (unsigned)d.cellCount, d.soc, d.packVoltage, d.rawTotalVoltage, d.currentA,
                     (unsigned)d.deltaMv, d.t1, d.t2, d.tMos);
     }
@@ -481,14 +482,14 @@ static void dumpServices() {
   if (!s_client) return;
   std::map<std::string, BLERemoteService *> *svcs = s_client->getServices();
   s_svcCount = svcs ? (int)svcs->size() : 0;
-  Serial.printf("[BLE] 服务 %d 个\n", s_svcCount);
+  jkLogf("[BLE] 服务 %d 个\n", s_svcCount);
   Logbuf::printf("SVC 服务=%d", s_svcCount);
   if (!svcs) return;
   for (auto &kv : *svcs) {
     BLERemoteService *s = kv.second;
     if (!s) continue;
     const char *su = s->getUUID().toString().c_str();
-    Serial.printf("[BLE]  %s\n", su);
+    jkLogf("[BLE]  %s\n", su);
     Logbuf::printf("  SVC %s", su);
     std::map<std::string, BLERemoteCharacteristic *> *chrs = s->getCharacteristics();
     if (!chrs) continue;
@@ -497,7 +498,7 @@ static void dumpServices() {
       if (!c) continue;
       s_chrCount++;
       const char *cu = c->getUUID().toString().c_str();
-      Serial.printf("[BLE]    %s 读%d 写%d 无应写%d 通知%d\n", cu, c->canRead(), c->canWrite(),
+      jkLogf("[BLE]    %s 读%d 写%d 无应写%d 通知%d\n", cu, c->canRead(), c->canWrite(),
                     c->canWriteNoResponse(), c->canNotify());
       Logbuf::printf("    CHR %s r%d w%d n%d", cu, c->canRead(), c->canWrite(), c->canNotify());
     }
@@ -545,7 +546,7 @@ static void connTask(void *param) {
 
 void JkBms::connectStart(const char *mac, uint8_t addrType) {
   if (s_taskAlive) {  // 上一个连接任务还活着，别再开第二个（两个任务抢同一个蓝牙栈必崩）
-    Serial.println("[JK] 上一次连接任务还没退出，跳过本次");
+    jkLogLine("[JK] 上一次连接任务还没退出，跳过本次");
     return;
   }
   strncpy(s_connMac, mac, sizeof(s_connMac) - 1);
@@ -554,7 +555,7 @@ void JkBms::connectStart(const char *mac, uint8_t addrType) {
   s_abortReq = false;
   s_connState = 1;
   if (xTaskCreate(connTask, "conn", 8192, nullptr, 1, &s_connTaskHandle) != pdPASS) {
-    Serial.println("[JK] 连接任务创建失败");
+    jkLogLine("[JK] 连接任务创建失败");
     s_connTaskHandle = nullptr;
     s_connState = 3;
   }
@@ -567,7 +568,7 @@ void JkBms::connectAbort() {
     s_connState = 0;
     return;
   }
-  Serial.println("[JK] 请求中止连接");
+  jkLogLine("[JK] 请求中止连接");
   Logbuf::printf("请求中止连接");
   s_abortReq = true;
   JkBms::disconnect();   // 让阻塞中的 connect/write 立刻返回错误
@@ -634,7 +635,7 @@ static bool connectBlockingImpl(const char *mac, uint8_t addrType) {
   if (!s_client) {
     s_client = BLEDevice::createClient();
     if (!s_client) {
-      Serial.println("[JK] createClient 失败");
+      jkLogLine("[JK] createClient 失败");
       return false;
     }
   }
@@ -650,15 +651,15 @@ static bool connectBlockingImpl(const char *mac, uint8_t addrType) {
     uint32_t t0 = millis();
     ok = s_client->connect(addr, addrType, (uint32_t)CONNECT_TIMEOUT_S * 1000UL);
     uint32_t dur = millis() - t0;
-    Serial.printf("[JK] 连接尝试 type=%u 用时%ums -> %s\n", addrType, dur, ok ? "成功" : "失败");
+    jkLogf("[JK] 连接尝试 type=%u 用时%ums -> %s\n", addrType, dur, ok ? "成功" : "失败");
     repAddf("CONN try type=%u %ums ok=%d", addrType, dur, (int)ok);
     if (ok) {
       bool cp = s_client->updateConnParams(12, 12, 0, 150);
-      Serial.printf("[JK] 改连接参数(12,12,0,150) -> %d\n", (int)cp);
+      jkLogf("[JK] 改连接参数(12,12,0,150) -> %d\n", (int)cp);
     }
   }
   if (!ok) {
-    Serial.printf("[JK] 连接 %s 失败\n", mac);
+    jkLogf("[JK] 连接 %s 失败\n", mac);
     Logbuf::printf("CONN fail %s type=%u", mac, addrType);
     s_lastErr = 0x3E;  // 屏上统一显示“对端无响应”，具体用时看日志
     return false;
@@ -670,7 +671,7 @@ static bool connectBlockingImpl(const char *mac, uint8_t addrType) {
   // 不主动改 MTU。跑通的实现（peff74/Arduino-jk-bms）根本不碰 MTU，
   // 用默认 23 靠分包收 300 字节帧。之前强制 setMTU(247) 之后，
   // 后面发现描述符直接失败（日志里 dsc0 sub0），订阅就永远建不起来。
-  Serial.printf("[JK] MTU = %u（保持默认，不主动协商）\n", (unsigned)s_client->getMTU());
+  jkLogf("[JK] MTU = %u（保持默认，不主动协商）\n", (unsigned)s_client->getMTU());
   repAddf("MTU=%u (default)", (unsigned)s_client->getMTU());
   vTaskDelay(pdMS_TO_TICKS(300));
 
@@ -695,7 +696,7 @@ static bool connectBlockingImpl(const char *mac, uint8_t addrType) {
   if (BLERemoteService *se = s_client->getService(BLEUUID((uint16_t)0xFFE0))) {
     if (BLERemoteCharacteristic *ce = se->getCharacteristic(BLEUUID((uint16_t)0xFFE1))) {
       pushCand(ce);
-      Serial.println("[JK] 精确命中 FFE0/FFE1");
+      jkLogLine("[JK] 精确命中 FFE0/FFE1");
     }
   }
 
@@ -734,12 +735,12 @@ static bool connectBlockingImpl(const char *mac, uint8_t addrType) {
     }
   }
   if (nCand == 0) {
-    Serial.println("[JK] 这台设备没有可用的通知+写特征，拿不到数据");
+    jkLogLine("[JK] 这台设备没有可用的通知+写特征，拿不到数据");
     repAddf("没有 通知+写 特征");
     JkBms::disconnect();
     return false;
   }
-  Serial.printf("[JK] 候选数据通道 %d 个\n", nCand);
+  jkLogf("[JK] 候选数据通道 %d 个\n", nCand);
 
   // 这里严格照抄已经跑通的实现（peff74/Arduino-jk-bms，同样是 C3 + NimBLE，
   // 实测能出数）：FFE1 订通知 → 等 500ms → 写 0x97 → 等 500ms → 写 0x96 → 等回包。
@@ -758,13 +759,13 @@ static bool connectBlockingImpl(const char *mac, uint8_t addrType) {
   // 先把描述符主动拉一遍（记录几个），再订阅；订阅失败等 500ms 重试一次。
   int nd = -1;
   if (auto *dm = c->getDescriptors()) nd = (int)dm->size();
-  Serial.printf("[JK] 描述符 %d 个\n", nd);
+  jkLogf("[JK] 描述符 %d 个\n", nd);
   bool subN = c->subscribe(true, onNotify, true);
   if (!subN) {
     vTaskDelay(pdMS_TO_TICKS(400));
     if (auto *dm2 = c->getDescriptors()) nd = (int)dm2->size();
     subN = c->subscribe(true, onNotify, true);
-    Serial.printf("[JK] 订阅重试 -> %d（描述符 %d）\n", (int)subN, nd);
+    jkLogf("[JK] 订阅重试 -> %d（描述符 %d）\n", (int)subN, nd);
   }
   // 兜底：库的 subscribe()/setNotify() 在"描述符表为空"时会提前返回，
   // 开启通知的两个字节根本没写到板子上（回调倒是挂上了）。
@@ -776,13 +777,13 @@ static bool connectBlockingImpl(const char *mac, uint8_t addrType) {
     int rc = ble_gattc_write_flat(s_client->getConnId(), cccdH, on, 2, cccdWriteCb, nullptr);
     uint32_t t0 = millis();
     while (millis() - t0 < 2000 && s_cccdResult < 0) vTaskDelay(pdMS_TO_TICKS(20));
-    Serial.printf("[JK] 直写 CCCD ffe1=%u cccd=%u rc=%d st=%d\n",
+    jkLogf("[JK] 直写 CCCD ffe1=%u cccd=%u rc=%d st=%d\n",
                   c->getHandle(), cccdH, rc, (int)s_cccdResult);
     repAddf("CCCD h%d rc%d st%d", cccdH, rc, (int)s_cccdResult);
     vTaskDelay(pdMS_TO_TICKS(400));
     subN = (rc == 0 && s_cccdResult == 0);
   }
-  Serial.printf("[JK] 通道 %s 描述符=%d 订阅=%d\n", c->getUUID().toString().c_str(), nd, (int)subN);
+  jkLogf("[JK] 通道 %s 描述符=%d 订阅=%d\n", c->getUUID().toString().c_str(), nd, (int)subN);
   repAddf("CH %s dsc%d sub%d", c->getUUID().toString().c_str(), nd, (int)subN);
   vTaskDelay(pdMS_TO_TICKS(500));
 
@@ -794,7 +795,7 @@ static bool connectBlockingImpl(const char *mac, uint8_t addrType) {
   uint32_t t0 = millis();
   while (millis() - t0 < 5000 && s_rxBytes == 0 && !s_abortReq) vTaskDelay(pdMS_TO_TICKS(50));
   got = (s_rxBytes > 0);
-  Serial.printf("[JK] 写97=%d 写96=%d 通知=%lu条 收到=%lu字节\n", (int)w1, (int)w2,
+  jkLogf("[JK] 写97=%d 写96=%d 通知=%lu条 收到=%lu字节\n", (int)w1, (int)w2,
                 (unsigned long)s_rxNotifyCount, (unsigned long)s_rxBytes);
   repAddf("SEND 97=%d 96=%d nt=%lu rx=%lu 小包=%s", (int)w1, (int)w2,
           (unsigned long)s_rxNotifyCount, (unsigned long)s_rxBytes,
@@ -802,7 +803,7 @@ static bool connectBlockingImpl(const char *mac, uint8_t addrType) {
   snprintf(s_probeLine, sizeof(s_probeLine), "sub%d rx%lu", (int)subN, (unsigned long)s_rxBytes);
   if (!got) repAddf("FFE1 无回包");
   if (got) {
-    Serial.printf("[JK] 数据通道确定：%s\n", c->getUUID().toString().c_str());
+    jkLogf("[JK] 数据通道确定：%s\n", c->getUUID().toString().c_str());
   }
 
   if (!got) s_chr = cands[0];  // 有成功通道就保留它，别改回第一个
@@ -812,10 +813,10 @@ static bool connectBlockingImpl(const char *mac, uint8_t addrType) {
 
   int r = (int)s_client->getRssi();
   if (got) {
-    Serial.printf("[JK] 已连接 %s，RSSI %d\n", mac, r);
+    jkLogf("[JK] 已连接 %s，RSSI %d\n", mac, r);
     repAddf("CONN ok rssi=%d", r);
   } else {
-    Serial.println("[JK] 连上了但四种组合都没收到数据，见上面 PROBE 日志");
+    jkLogLine("[JK] 连上了但四种组合都没收到数据，见上面 PROBE 日志");
     repAddf("CONN ok 但无数据 rssi=%d", r);
   }
   return true;
@@ -860,7 +861,7 @@ void JkBms::scanBegin(int seconds) {
   scan->setWindow(99);  // 窗口接近间隔，占空比高，尽量不漏广播
   s_scanDurMs = (uint32_t)seconds * 1000;
   s_scanT0 = millis();
-  Serial.printf("[SCAN] 开始扫描 %ds\n", seconds);
+  jkLogf("[SCAN] 开始扫描 %ds\n", seconds);
   scan->start((uint32_t)seconds, nullptr, false);
 }
 
@@ -872,21 +873,21 @@ bool JkBms::scanPoll() {
   scan->clearResults();
   sortItems();
 
-  Serial.printf("[SCAN] 结束：广播包 %lu 个，设备 %d 台，其中极空 %d 台\n",
+  jkLogf("[SCAN] 结束：广播包 %lu 个，设备 %d 台，其中极空 %d 台\n",
                 (unsigned long)s_advCount, s_itemCount, s_jkCount);
   Logbuf::printf("SCAN 包=%lu 设备=%d 极空=%d", (unsigned long)s_advCount, s_itemCount, s_jkCount);
   if (s_itemCount == 0) {
-    Serial.println("[SCAN] 一个广播都没收到：空口问题，不是过滤问题。"
+    jkLogLine("[SCAN] 一个广播都没收到：空口问题，不是过滤问题。"
                    "查 3.3V 供电、天线别被手/金属挡住、半径 1 米内有没有任何 BLE 设备");
   }
   for (int i = 0; i < s_itemCount; i++) {
     const ScanItem &it = s_items[i];
     static const char *kWhy[] = {"-", "名字JK", "4A4B", "FFE0", "MAC前缀", "序列号名"};
-    Serial.printf("[SCAN] #%d %s %s rssi=%d type=%u 命中=%s name=\"%s\" adv=",
+    jkLogf("[SCAN] #%d %s %s rssi=%d type=%u 命中=%s name=\"%s\" adv=",
                   i + 1, it.isJk ? "极空" : "其它", it.mac, it.rssi, it.type,
                   kWhy[it.reason <= 5 ? it.reason : 0], it.name[0] ? it.name : "");
-    for (int k = 0; k < it.advLen; k++) Serial.printf("%02X", it.adv[k]);
-    Serial.println();
+    for (int k = 0; k < it.advLen; k++) jkLogf("%02X", it.adv[k]);
+    jkLogLine();
 
     char hex[80];
     int hn = 0;
@@ -899,7 +900,7 @@ bool JkBms::scanPoll() {
                    kWhy[it.reason <= 5 ? it.reason : 0], it.name[0] ? it.name : "", hex);
   }
   if (s_itemCount > 0 && s_jkCount == 0) {
-    Serial.println("[SCAN] 有广播但没识别出极空：看上面 adv= 的字节，"
+    jkLogLine("[SCAN] 有广播但没识别出极空：看上面 adv= 的字节，"
                    "名字不是 JK*、厂家数据不是 4A4B、也没带 FFE0 就会判成“其它”");
   }
   return true;
