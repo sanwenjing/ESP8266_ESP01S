@@ -1,7 +1,7 @@
 #pragma once
 
 // ======== 版本 ========
-#define FW_VERSION "0.6.3"
+#define FW_VERSION "0.6.5"
 
 // ======== 引脚 ========
 // 屏幕排针顺序 GND / VCC / SCL / SDA，按顺序接
@@ -48,7 +48,7 @@
 #define FRAME_LEN 300   // 极空 JK02 回包固定 300 字节，最后一字节是累加和
 
 // 串口打印原始帧（调试字段偏移时打开，稳定后可关）
-#define DUMP_FRAMES 1
+#define DUMP_FRAMES 0
 
 // ======== 串口桥（ESP-01 / MQTT） ========
 // UART0 与 USB 日志双路并行：USB 用于现场烧录，UART0 接 ESP-01 透明桥。

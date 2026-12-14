@@ -379,10 +379,18 @@ static char s_cmdBuf[48];
 static uint8_t s_cmdLen = 0;
 static bool s_cmdOverflow = false;
 
+static uint32_t s_uartRxDbg = 0;   // 诊断用：UART0 到底收到过多少字节
+static uint32_t s_uartRawDbg = 0;
+
 static void pollUartCmd() {
   while (Serial0.available() > 0) {
     int c = Serial0.read();
     if (c < 0) break;
+    s_uartRxDbg++;
+    if (s_uartRawDbg < 100) {   // 只打前 100 个，避免刷屏
+      s_uartRawDbg++;
+      jkLogf("[UART] 收到字节 0x%02X (%d)\n", (unsigned)(c & 0xFF), c);
+    }
 
     if (c == '\n' || c == '\r') {
       if (s_cmdLen > 0 && !s_cmdOverflow) {

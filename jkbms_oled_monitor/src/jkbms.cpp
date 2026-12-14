@@ -238,6 +238,60 @@ static void parseDevice(const uint8_t *f, BmsDeviceInfo &o) {
   o.valid = true;
 }
 
+// ---------------- 定位未知识段 ----------------
+// 电流、容量这些"只有带载才变"的字段，靠读偏移猜不出来。
+// 这里对比前后两帧，把变化最大的三个位置打出来：用户一拧转把，
+// 变的最厉害的那个偏移就是电流。
+static uint8_t s_prevFrame[FRAME_LEN];
+static bool s_hasPrevFrame = false;
+static uint32_t s_lastDiffMs = 0;
+
+static void diffDiag(const uint8_t *f) {
+  if (!s_hasPrevFrame) {
+    memcpy(s_prevFrame, f, FRAME_LEN);
+    s_hasPrevFrame = true;
+    return;
+  }
+  if (millis() - s_lastDiffMs < 1500) {  // 最多 1.5 秒一条，别刷屏
+    memcpy(s_prevFrame, f, FRAME_LEN);
+    return;
+  }
+  int bo[3] = {-1, -1, -1};
+  int32_t bv[3] = {0, 0, 0};
+  for (int off = 54; off < FRAME_LEN - 4; off++) {
+    int32_t d = (int32_t)rd32(f + off) - (int32_t)rd32(s_prevFrame + off);
+    if (d < 0) d = -d;
+    if (d > bv[0]) {
+      bv[2] = bv[1]; bo[2] = bo[1];
+      bv[1] = bv[0]; bo[1] = bo[0];
+      bv[0] = d; bo[0] = off;
+    } else if (d > bv[1]) {
+      bv[2] = bv[1]; bo[2] = bo[1];
+      bv[1] = d; bo[1] = off;
+    } else if (d > bv[2]) {
+      bv[2] = d; bo[2] = off;
+    }
+  }
+  if (bv[0] > 50) {
+    jkLogf("[JK] DIFF off=%d i32=%ld d=%ld | off=%d i32=%ld | off=%d i32=%ld\n",
+                  bo[0], (long)(int32_t)rd32(f + bo[0]), (long)bv[0],
+                  bo[1], (long)(int32_t)rd32(f + bo[1]),
+                  bo[2], (long)(int32_t)rd32(f + bo[2]));
+  }
+  s_lastDiffMs = millis();
+  memcpy(s_prevFrame, f, FRAME_LEN);
+}
+
+// 开机头几帧扫一遍：5..20 之间（按不同单位）的 u32，帮着找容量字段
+static void scanCaps(const uint8_t *f) {
+  for (int off = 100; off < FRAME_LEN - 4; off++) {
+    uint32_t v = rd32(f + off);
+    if (v >= 5000 && v <= 20000)
+      jkLogf("[JK] SCAN off=%d u32=%u (0.001Ah=%.1f / 0.01Ah=%.2f)\n",
+                    off, (unsigned)v, v / 1000.0, v / 100.0);
+  }
+}
+
 static void dumpFrame(const uint8_t *f, uint32_t idx) {
 #if DUMP_FRAMES
   jkLogf("[JK] ---- frame #%u type=0x%02X ----\n", idx, f[4]);
@@ -258,8 +312,11 @@ static void handleFrame(const uint8_t *f) {
   }
 
   const uint8_t type = f[4];
-  if (type == 0x02 || type == 0x03) {
+  if (type == 0x01) return;   // 配置帧，没有实时数据，别拿它去当数据解析
+  if (type != 0x02 && type != 0x03) return;
+  {
     const bool isDevice = (type == 0x03) && isAsciiRun(f + 6, 8);
+    if (type == 0x03 && !isDevice) return;   // 不是设备信息帧就丢掉，否则会解析出一堆垃圾
     BmsData d;
     if (isDevice) {
       BmsDeviceInfo info = s_info;
@@ -286,6 +343,8 @@ static void handleFrame(const uint8_t *f) {
     }
   }
 
+  if (type == 0x02) diffDiag(f);
+  if (type == 0x02 && s_frames < 6) scanCaps(f);
   s_frames++;
   s_lastFrameMs = millis();
   if (s_frames <= 3 || s_frames % 20 == 0) dumpFrame(f, s_frames);
