@@ -1,47 +1,44 @@
 #include "logbuf.h"
 
-#include "jklog.h"
-#include <Preferences.h>
 #include <stdarg.h>
 #include <string.h>
 
-namespace Logbuf {
-void flush();  // 前向声明：appendRaw 里要用
-static void dumpOneReport(const char *key, const char *title);  // 定义在文件后部
-}
+#include "jklog.h"
+
+// 日志只走串口 + RAM，**不再写 Flash**。
+// 原因：NVS 反复擦写会磨损 Flash（每个扇区约 10 万次），而这里每秒都在记日志，
+// 一天就是几万次，几个月就能把分区写坏。
+// 代价：重启后历史日志清空。现在有 ESP-01 串口桥，日志实时外发，断电丢历史可以接受。
 
 namespace {
 
-// 4 个槽，每个 600 字节，滚动覆盖最旧的，总共约 2.4KB。
-// 这块 NVS 分区实际能给的不多：之前 6×2000=12KB 时 putBytes 静默失败，
-// 日志只剩零星几行、顺序还乱；缩到 2.4KB 后稳定。
-// 真正关键的连接结论另存一份（report，见文件末尾），不会被滚动冲掉。
-const int kSlots = 5;
-const size_t kSlotMax = 1200;
-const size_t kBufMax = 1000;
+// 内存里保留最近约 4KB 文本（约 100 行），只用于 D 命令导出。
+const size_t kRingMax = 4096;
 
-Preferences prefs;
-bool ready = false;
+char ring[kRingMax];
+size_t rlen = 0;
 
-char buf[kBufMax];
-size_t blen = 0;
-uint8_t nextSlot = 0;  // 下一个要写的槽
-uint8_t filled = 0;    // 已写满的槽数（最多 kSlots）
-uint32_t lastFlush = 0;
-
-void saveMeta() {
-  prefs.putUChar("n", nextSlot);
-  prefs.putUChar("c", filled);
-}
+// 两份连接报告留在 RAM 里，供 D 命令回看
+const size_t kReportMax = 500;
+char reportOk[kReportMax + 1];
+char reportFail[kReportMax + 1];
+size_t reportOkLen = 0;
+size_t reportFailLen = 0;
 
 void appendRaw(const char *s, size_t n) {
-  if (!ready) return;
-  if (blen + n > kBufMax) {
-    Logbuf::flush();
-    if (n > kBufMax) n = kBufMax;
+  if (n == 0) return;
+  if (n >= kRingMax) {  // 单行就超上限：只留最后一段
+    s += (n - kRingMax);
+    n = kRingMax;
+    rlen = 0;
   }
-  memcpy(buf + blen, s, n);
-  blen += n;
+  if (rlen + n > kRingMax) {  // 满了就丢掉最旧的，腾出空间
+    size_t drop = rlen + n - kRingMax;
+    memmove(ring, ring + drop, rlen - drop);
+    rlen -= drop;
+  }
+  memcpy(ring + rlen, s, n);
+  rlen += n;
 }
 
 }  // namespace
@@ -49,46 +46,17 @@ void appendRaw(const char *s, size_t n) {
 namespace Logbuf {
 
 void begin() {
-  ready = prefs.begin("jklog", false);
-  if (!ready) return;
-
-  // 布局版本：早期版本用的是 6 个 2000 字节的槽，那些大块占着分区页不放，
-  // 导致后来的写入全失败（日志只剩零星几行就是这个原因）。
-  // 版本号一变就把整个命名空间清空，重新开始，保证空间是干净的。
-  const uint8_t kLayoutVer = 2;
-  if (prefs.getUChar("v", 0) != kLayoutVer) {
-    prefs.clear();
-    prefs.putUChar("v", kLayoutVer);
-  }
-
-  nextSlot = prefs.getUChar("n", 0);
-  filled = prefs.getUChar("c", 0);
-  if (nextSlot >= kSlots) nextSlot = 0;
-  if (filled > kSlots) filled = kSlots;
-  blen = 0;
-  lastFlush = millis();
+  rlen = 0;
+  reportOkLen = 0;
+  reportFailLen = 0;
+  ring[0] = 0;
 }
 
 void flush() {
-  if (!ready || blen == 0) return;
-  char key[8];
-  snprintf(key, sizeof(key), "s%u", (unsigned)nextSlot);
-  size_t wrote = prefs.putBytes(key, buf, blen);
-  if (wrote == 0) {
-    // 空间不够时会返回 0。先腾掉这个槽再写一次，别让日志悄悄消失。
-    prefs.remove(key);
-    wrote = prefs.putBytes(key, buf, blen);
-    if (wrote == 0) jkLogLine("[LOG] NVS 写入失败，日志可能丢失");
-  }
-  nextSlot = (nextSlot + 1) % kSlots;
-  if (filled < kSlots) filled++;
-  blen = 0;
-  lastFlush = millis();
-  saveMeta();
+  // 不再有落盘动作，保留空实现是为了不动调用方
 }
 
 void printf(const char *fmt, ...) {
-  if (!ready) return;
   char line[256];
   int n = snprintf(line, sizeof(line), "[%lus] ", (unsigned long)(millis() / 1000));
   va_list ap;
@@ -99,82 +67,56 @@ void printf(const char *fmt, ...) {
   n += m;
   if (n > (int)sizeof(line) - 2) n = (int)sizeof(line) - 2;
   line[n++] = '\n';
-  appendRaw(line, n);
+
+  appendRaw(line, (size_t)n);                                  // 留一份在 RAM
+  jkLogWrite((const uint8_t *)line, (size_t)n);                // 实时打到串口（USB + 桥）
 }
 
 void dumpSerial() {
   jkLogLine();
-  jkLogLine("========== 历史日志开始 ==========");
-  if (!ready) {
-    jkLogLine("(日志未挂载)");
-  } else if (filled == 0 && blen == 0) {
+  jkLogLine("========== 历史日志开始（仅 RAM，重启即清空） ==========");
+  if (rlen == 0) {
     jkLogLine("(还没有记录)");
   } else {
-    // 先把内存里没落盘的也写进去，保证顺序完整
-    flush();
-    uint8_t oldest = (uint8_t)((nextSlot + kSlots - filled) % kSlots);
-    for (uint8_t i = 0; i < filled; i++) {
-      char key[8];
-      snprintf(key, sizeof(key), "s%u", (unsigned)((oldest + i) % kSlots));
-      size_t len = prefs.getBytesLength(key);
-      if (len == 0 || len > kSlotMax) continue;
-      uint8_t *tmp = (uint8_t *)malloc(len + 1);
-      if (!tmp) continue;
-      size_t got = prefs.getBytes(key, tmp, len);
-      tmp[got] = 0;
-      jkLogWrite((const uint8_t *)tmp, got);
-      free(tmp);
-    }
+    jkLogWrite((const uint8_t *)ring, rlen);
+    if (ring[rlen - 1] != '\n') jkLogLine();
   }
   jkLogLine("========== 历史日志结束 ==========");
 
-  // 两份连接报告单独打出来：这是判断"连不上/收不到数"的第一手材料
-  if (ready) {
-    dumpOneReport("rpt", "---------- 最近一次【连接成功】报告 ----------");
-    dumpOneReport("rpf", "---------- 最近一次【连接失败】报告 ----------");
+  if (reportOkLen > 0) {
+    jkLogLine("---------- 最近一次【连接成功】报告 ----------");
+    jkLogWrite((const uint8_t *)reportOk, reportOkLen);
+    jkLogLine("--------------------------------------");
+  }
+  if (reportFailLen > 0) {
+    jkLogLine("---------- 最近一次【连接失败】报告 ----------");
+    jkLogWrite((const uint8_t *)reportFail, reportFailLen);
+    jkLogLine("--------------------------------------");
   }
   jkLogLine();
 }
 
-// ---------------- 连接报告（独立 key，不被滚动日志冲掉） ----------------
+// ---------------- 连接报告（RAM） ----------------
 void reportClear() {
-  if (!ready) return;
-  prefs.remove("rpt");
-  prefs.remove("rpf");
+  reportOkLen = 0;
+  reportFailLen = 0;
 }
 
 void reportSet(const char *text, size_t len, bool success) {
-  if (!ready || !text || len == 0) return;
-  if (len > 500) len = 500;
-  const char *key = success ? "rpt" : "rpf";
-  if (prefs.putBytes(key, text, len) == 0) {
-    prefs.remove(key);
-    prefs.putBytes(key, text, len);
-  }
-}
-
-// 把两份报告都打出来
-static void dumpOneReport(const char *key, const char *title) {
-  size_t len = prefs.getBytesLength(key);
-  if (len == 0 || len > 600) return;
-  uint8_t *tmp = (uint8_t *)malloc(len + 1);
-  if (!tmp) return;
-  size_t got = prefs.getBytes(key, tmp, len);
-  tmp[got] = 0;
-  jkLogLine(title);
-  jkLogWrite((const uint8_t *)tmp, got);
-  jkLogLine("--------------------------------------");
-  free(tmp);
+  if (!text || len == 0) return;
+  if (len > kReportMax) len = kReportMax;
+  char *dst = success ? reportOk : reportFail;
+  size_t *dlen = success ? &reportOkLen : &reportFailLen;
+  memcpy(dst, text, len);
+  *dlen = len;
 }
 
 void tick() {
-  // 串口收到任意字符 = 请求导出历史日志
+  // USB 侧收到任意字符 = 请求导出 RAM 里的历史日志（桥那边的入口是 D 命令）
   if (Serial.available()) {
     while (Serial.available()) Serial.read();
     dumpSerial();
-    return;
   }
-  if (blen > 0 && millis() - lastFlush > 4000) flush();
 }
 
 }  // namespace Logbuf
