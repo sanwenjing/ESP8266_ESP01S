@@ -261,9 +261,12 @@ static void diffDiag(const uint8_t *f) {
   }
   int bo[3] = {-1, -1, -1};
   int32_t bv[3] = {0, 0, 0};
-  for (int off = 54; off < FRAME_LEN - 4; off++) {
+  // 只看 54..232：这段是"数据区"，240 以后是尾部序号/CRC，一抖就能差出上亿，
+  // 会把真正的电流挤掉。再加上合理区间过滤，避免噪声占位。
+  for (int off = 54; off <= 232; off += 2) {
     int32_t d = (int32_t)rd32(f + off) - (int32_t)rd32(s_prevFrame + off);
     if (d < 0) d = -d;
+    if (d < 30 || d > 2000000) continue;
     if (d > bv[0]) {
       bv[2] = bv[1]; bo[2] = bo[1];
       bv[1] = bv[0]; bo[1] = bo[0];
@@ -283,6 +286,21 @@ static void diffDiag(const uint8_t *f) {
   }
   s_lastDiffMs = millis();
   memcpy(s_prevFrame, f, FRAME_LEN);
+}
+
+// 每 4 秒把数据区的原始 u16 摊开打一遍。拧转把前后各留一帧，
+// 就能在本地逐字段对比，比在固件里猜阈值靠谱。
+static uint32_t s_lastSnapMs = 0;
+static void snapVals(const uint8_t *f) {
+  if (millis() - s_lastSnapMs < 4000) return;
+  s_lastSnapMs = millis();
+  for (int base = 112; base < 240; base += 32) {
+    char b[200];
+    int n = snprintf(b, sizeof(b), "[JK] S%d", base);
+    for (int off = base; off < base + 32 && off < 240; off += 2)
+      n += snprintf(b + n, sizeof(b) - n, " %u", (unsigned)rd16(f + off));
+    jkLogf("%s\n", b);
+  }
 }
 
 // 开机头几帧扫一遍：5..20 之间（按不同单位）的 u32，帮着找容量字段
@@ -358,6 +376,7 @@ static void handleFrame(const uint8_t *f) {
   }
 
   if (type == 0x02) diffDiag(f);
+  if (type == 0x02) snapVals(f);
   if (type == 0x02 && s_frames < 6) scanCaps(f);
   s_frames++;
   s_lastFrameMs = millis();
