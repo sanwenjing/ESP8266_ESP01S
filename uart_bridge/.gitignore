@@ -1,0 +1,5 @@
+.pio/
+.pio_local/
+platformio_local.ini
+*.bak
+.vscode/
