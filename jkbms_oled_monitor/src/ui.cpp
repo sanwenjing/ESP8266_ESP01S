@@ -288,9 +288,9 @@ static void screenOverview(const BmsData &d, const UiCtx &ctx, bool stale) {
   txtB(34, L2, b);
 
   txt(0, L3, "电量");
-  snprintf(b, sizeof(b), "%u%%", d.soc);
+  snprintf(b, sizeof(b), "%.1fAh", d.capRemainAh);
   txtB(34, L3, b);
-  snprintf(b, sizeof(b), "%.0fW", fabsf(d.packVoltage * d.currentA));
+  snprintf(b, sizeof(b), "%u%%", d.soc);
   txtBR(126, L3, b);
 }
 

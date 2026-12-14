@@ -132,7 +132,9 @@ static Layout makeLayout(int shift, int cells) {
 //   T1     198       i16 0.1℃（257 -> 25.7）
 //   T2     214       i16 0.1℃（256 -> 25.6）
 //   MOS    196       i16 0.1℃（353 -> 35.3）
-//   SOC    182       u8（60 -> 60%）
+//   SOC    190       u8（83 -> 83%），与剩余/额定容量比一致
+//   剩余容量 178    u16 0.001Ah（12482 -> 12.48Ah）
+//   额定容量 只在 0x01 配置帧 off=50（15000 -> 15Ah）
 // 电流还没实测确认（抓帧时电池静止，全帧找不到非零电流），先按 230 暂定，
 // 日志里会把候选原始值打出来，等带电运行时再校准。
 static Layout makeLayoutBD() {
@@ -153,9 +155,9 @@ static Layout makeLayoutBD() {
   l.warn = 212;
   l.bcur = 200;
   l.bact = 202;
-  l.soc = 182;
-  l.capr = 184;
-  l.capn = 188;
+  l.soc = 190;    // u8 83% ，与 capr/capn = 12482/15000 = 83.2% 互相印证
+  l.capr = 178;   // u16 0.001Ah（12482 -> 12.48Ah）
+  l.capn = 188;   // BD 帧里没有额定值，实际用 0x01 配置帧 off50=15000
   l.cyc = 246;
   l.cycc = 250;
   l.mchg = 210;
@@ -165,6 +167,7 @@ static Layout makeLayoutBD() {
 }
 
 // ---------------- 解析 ----------------
+static float s_capNomAh = 0;   // 额定容量，从 0x01 配置帧 off=50 取（15000 -> 15Ah）
 static void parseCell(const uint8_t *f, const Layout &l, BmsData &d) {
   d.cellCount = 0;
   for (int i = 0; i < l.cells && i < MAX_CELLS; i++) {
@@ -220,8 +223,8 @@ static void parseCell(const uint8_t *f, const Layout &l, BmsData &d) {
   }
   d.soc = soc;
 
-  d.capRemainAh = rd32(f + l.capr) / 1000.0f;
-  d.capNominalAh = rd32(f + l.capn) / 1000.0f;
+  d.capRemainAh = rd16(f + l.capr) / 1000.0f;
+  d.capNominalAh = (s_capNomAh > 0.1f) ? s_capNomAh : (rd32(f + l.capn) / 1000.0f);
   d.cycles = rd32(f + l.cyc);
   d.cycleCapAh = rd32(f + l.cycc) / 1000.0f;
   d.mosCharge = f[l.mchg] != 0;
@@ -312,7 +315,18 @@ static void handleFrame(const uint8_t *f) {
   }
 
   const uint8_t type = f[4];
-  if (type == 0x01) return;   // 配置帧，没有实时数据，别拿它去当数据解析
+  if (type == 0x01) {
+    // 配置帧里唯一有用的是额定容量：off=50，u16，0.001Ah（15000 = 15Ah）
+    uint16_t capn = rd16(f + 50);
+    if (capn >= 1000 && capn <= 20000) {
+      float v = capn / 1000.0f;
+      if (fabsf(v - s_capNomAh) > 0.01f) {
+        s_capNomAh = v;
+        jkLogf("[JK] 额定容量 %.2fAh（配置帧）\n", v);
+      }
+    }
+    return;   // 其余字段都是保护阈值，不能当实时数据解析
+  }
   if (type != 0x02 && type != 0x03) return;
   {
     const bool isDevice = (type == 0x03) && isAsciiRun(f + 6, 8);
@@ -337,9 +351,9 @@ static void handleFrame(const uint8_t *f) {
         jkLogf("[JK] DBG u32@226=%d u32@230=%d u16@234=%u soc@182=%u\n",
                       (int)rd32(f + 226), (int)rd32(f + 230), (unsigned)rd16(f + 234), (unsigned)f[182]);
       }
-      jkLogf("[JK] cells=%u soc=%u%% U=%.2fV(raw %.2f) I=%+.2fA d=%umV T=%.1f/%.1f/%.1f\n",
-                    (unsigned)d.cellCount, d.soc, d.packVoltage, d.rawTotalVoltage, d.currentA,
-                    (unsigned)d.deltaMv, d.t1, d.t2, d.tMos);
+      jkLogf("[JK] cells=%u soc=%u%% cap=%.2f/%.2fAh U=%.2fV(raw %.2f) I=%+.2fA d=%umV T=%.1f/%.1f/%.1f\n",
+                    (unsigned)d.cellCount, d.soc, d.capRemainAh, d.capNominalAh, d.packVoltage,
+                    d.rawTotalVoltage, d.currentA, (unsigned)d.deltaMv, d.t1, d.t2, d.tMos);
     }
   }
 
