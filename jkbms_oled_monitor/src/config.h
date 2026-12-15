@@ -1,7 +1,7 @@
 #pragma once
 
 // ======== 版本 ========
-#define FW_VERSION "0.7.4"
+#define FW_VERSION "0.7.6"
 
 // ======== 引脚 ========
 // 屏幕排针顺序 GND / VCC / SCL / SDA，按顺序接
@@ -49,6 +49,12 @@
 
 // 串口打印原始帧（调试字段偏移时打开，稳定后可关）
 #define DUMP_FRAMES 0
+
+// 帧诊断总开关：diffDiag / snapVals / scanCaps / dumpFrame 全归它管。
+// 字段偏移已经在这台机器上定死（见 docs/极空BMS-BLE帧字段表.md），
+// 正常使用时必须是 0，否则日志每几秒刷几行，串口桥那条链路会被噪声占满。
+// 换板子要重新定位偏移时改回 1。
+#define DIAG_FRAME 0
 
 // ======== 串口桥（ESP-01 / MQTT） ========
 // UART0 与 USB 日志双路并行：USB 用于现场烧录，UART0 接 ESP-01 透明桥。

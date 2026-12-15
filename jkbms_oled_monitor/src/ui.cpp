@@ -261,16 +261,17 @@ extern bool netEverSeen();
 
 static void drawStatusBar(bool connected, int rssi, bool stale) {
   char b[16];
-  const bool net = netLinkOk();
   if (connected) {
     txt(0, BAR, "已连接");
     snprintf(b, sizeof(b), "%d", rssi);
     txt(strW("已连接", false) + 2, BAR, b);
+    // 右上角的意义是"屏幕上这些数是不是活的"，不是网络。
+    // 之前被"网OK/网断"顶掉过一版，用户一眼扫过去以为设备坏了，故改回。
+    txtR(126, BAR, stale ? "延时" : "实时");
   } else {
     txt(0, BAR, "未连接");
+    txtR(126, BAR, "等待");
   }
-  // 三态：网OK=在收心跳；网断=收过但超时了；网?=开机后一条都没收到（脚本没起）
-  txtR(126, BAR, net ? "网OK" : (netEverSeen() ? "网断" : "网?"));
   u8g2.drawHLine(0, 15, 128);
 }
 
@@ -423,6 +424,9 @@ static void screenDiag(const BmsData &d, const UiCtx &ctx, bool stale) {
 
   snprintf(b, sizeof(b), "蓝牙%d台 极空%d", JkBms::scanCount(), JkBms::scanJkCount());
   txt(0, L1, b);
+
+  // 串口桥的状态只在这里显示，不占状态栏：平时没人看它，出了事才来这页查。
+  if (netEverSeen()) txtR(126, L1, netLinkOk() ? "桥通" : "桥断");
 
   snprintf(b, sizeof(b), "广播包 %lu", (unsigned long)JkBms::scanAdvCount());
   txt(0, L2, b);

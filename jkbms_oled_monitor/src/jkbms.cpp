@@ -406,12 +406,18 @@ static void handleFrame(const uint8_t *f) {
     }
   }
 
+  // 字段定位期留下的诊断：diffDiag 找变化最大的偏移、snapVals 打数据区快照、
+  // dumpFrame 每 20 帧吐一整帧。偏移已经定死，这些默认关闭，改 DIAG_FRAME=1 才恢复。
+#if DIAG_FRAME
   if (type == 0x02) diffDiag(f);
   if (type == 0x02) snapVals(f);
   if (type == 0x02 && s_frames < 6) scanCaps(f);
+#endif
   s_frames++;
   s_lastFrameMs = millis();
+#if DIAG_FRAME
   if (s_frames <= 3 || s_frames % 20 == 0) dumpFrame(f, s_frames);
+#endif
 }
 
 static void pushByte(uint8_t b) {

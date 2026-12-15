@@ -269,12 +269,7 @@ static void pollButton() {
       Logbuf::printf("BTN edge%lu lvl%d", (unsigned long)s_btnEdgeCount, s_btnIsrLevel);
     }
   }
-  // 每 10 秒报一次电平：电平一直是 1 说明按键没被按下或没接线
-  if (now - s_btnHbMs >= 10000) {
-    s_btnHbMs = now;
-    jkLogf("[BTN] 心跳 GPIO%d=%d GPIO%d=%d 边沿=%lu\n", PIN_BUTTON, s_btnLvl1, PIN_BUTTON2,
-                  s_btnLvl2, (unsigned long)s_btnEdgeCount);
-  }
+  // 按键电平心跳原来每 10 秒打一条，纯调试用，功能已验证过，撤掉免得刷屏。
 
   // 这颗按键接触抖动极严重（实测 2 秒内 30+ 次边沿），任何"等电平稳定"的思路都会被抖动吞掉。
   // 改看"最后一次见到低电平之后过了多久"：抖动期间低电平不断刷新时间戳，
@@ -458,11 +453,7 @@ static void pollUartCmd() {
   while (Serial0.available() > 0) {
     int c = Serial0.read();
     if (c < 0) break;
-    s_uartRxDbg++;
-    if (s_uartRawDbg < 100) {   // 只打前 100 个，避免刷屏
-      s_uartRawDbg++;
-      jkLogf("[UART] 收到字节 0x%02X (%d)\n", (unsigned)(c & 0xFF), c);
-    }
+    s_uartRxDbg++;   // 只计数，不再逐字节打日志（调试期用完就撤）
 
     if (c == '\n' || c == '\r') {
       if (s_cmdLen > 0 && !s_cmdOverflow) {
