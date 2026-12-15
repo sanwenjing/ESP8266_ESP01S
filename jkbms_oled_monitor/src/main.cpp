@@ -446,6 +446,10 @@ static void pollUartCmd() {
             delay(120);
             ESP.restart();
             break;
+          case 'H':
+            jkLogLine("[CMD] H ok 导出最近一帧原始字节");
+            JkBms::dumpRaw();
+            break;
           case '?':
             jkLogf("[CMD] ? ok st=%d rssi=%d 帧=%lu 坏帧=%lu 丢=%lu\n", (int)st,
                           (int)JkBms::rssi(), (unsigned long)JkBms::frameCount(),

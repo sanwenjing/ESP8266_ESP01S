@@ -324,6 +324,27 @@ static void dumpFrame(const uint8_t *f, uint32_t idx) {
 #endif
 }
 
+// 保存最近一帧原始字节，供串口命令 H 导出。字段定位全靠它：
+// 屏和日志只能看到我解析出来的值，一旦某个字段读错，只能回到原始字节重新对。
+static uint8_t s_lastRaw[FRAME_LEN];
+static bool s_hasRaw = false;
+static uint8_t s_lastRawType = 0;
+
+void JkBms::dumpRaw() {
+  if (!s_hasRaw) {
+    jkLogLine("[RAW] 还没有收到任何帧");
+    return;
+  }
+  jkLogf("[RAW] type=%02X len=%d\n", (unsigned)s_lastRawType, FRAME_LEN);
+  for (int i = 0; i < FRAME_LEN; i += 24) {
+    char b[128];
+    int n = snprintf(b, sizeof(b), "R%03d", i);
+    for (int j = i; j < i + 24 && j < FRAME_LEN; j++)
+      n += snprintf(b + n, sizeof(b) - n, " %02X", s_lastRaw[j]);
+    jkLogLine(b);
+  }
+}
+
 static void handleFrame(const uint8_t *f) {
   uint8_t crc = 0;
   for (int i = 0; i < FRAME_LEN - 1; i++) crc += f[i];
@@ -333,6 +354,11 @@ static void handleFrame(const uint8_t *f) {
   }
 
   const uint8_t type = f[4];
+  if (type == 0x02 || type == 0x03) {
+    memcpy(s_lastRaw, f, FRAME_LEN);
+    s_lastRawType = type;
+    s_hasRaw = true;
+  }
   if (type == 0x01) {
     // 配置帧里唯一有用的是额定容量：off=50，u16，0.001Ah（15000 = 15Ah）
     uint16_t capn = rd16(f + 50);

@@ -83,6 +83,7 @@ int serviceCount();
 int charCount();
 int dataCharReady();  // 1=已找到可读写通知的特征
 const char *probeLine();  // 最近一次数据通道探测的简要结果（屏上一行 ASCII）
+void dumpRaw();           // 把最近一帧 300 字节以 hex 打到日志（命令 H）
 int lastConnectError();  // 最近一次连接失败的错误码（ESP_GATT 状态，0 表示没失败过）
 
 }  // namespace JkBms
