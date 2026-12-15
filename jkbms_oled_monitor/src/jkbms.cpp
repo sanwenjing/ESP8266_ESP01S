@@ -132,9 +132,12 @@ static Layout makeLayout(int shift, int cells) {
 //   T1     198       i16 0.1℃（257 -> 25.7）
 //   T2     214       i16 0.1℃（256 -> 25.6）
 //   MOS    196       i16 0.1℃（353 -> 35.3）
-//   SOC    190       u8（83 -> 83%），与剩余/额定容量比一致
-//   剩余容量 178    u16 0.001Ah（12482 -> 12.48Ah）
-//   额定容量 只在 0x01 配置帧 off=50（15000 -> 15Ah）
+//   SOC    173       u8（63 -> 63%），与 APP 的 63% 一致
+//   电流   220       i32 0.001A（静置 1，拧转把 8547 -> 8.55A）
+//   剩余容量 由 SOC×额定容量算：63%×15Ah=9.45Ah，APP 显示 9.4Ah
+//   注意 178/190 处的 12482/83 是恒定的静态值（上次满充记录），不是实时量，
+//   之前当成剩余容量和 SOC 用，导致屏上一直显示 12.48Ah/83%，与 APP 差 3Ah。
+//   温度   164       i16 0.1℃（82 -> 8.2℃，APP 8.6℃）
 // 电流还没实测确认（抓帧时电池静止，全帧找不到非零电流），先按 230 暂定，
 // 日志里会把候选原始值打出来，等带电运行时再校准。
 static Layout makeLayoutBD() {
@@ -148,14 +151,14 @@ static Layout makeLayoutBD() {
   l.res = 80;
   l.tv = 234;
   l.pw = 226;
-  l.cur = 230;
-  l.t1 = 198;
+  l.cur = 220;
+  l.t1 = 164;
   l.t2 = 214;
   l.tmos = 196;
   l.warn = 212;
   l.bcur = 200;
   l.bact = 202;
-  l.soc = 190;    // u8 83% ，与 capr/capn = 12482/15000 = 83.2% 互相印证
+  l.soc = 173;
   l.capr = 178;   // u16 0.001Ah（12482 -> 12.48Ah）
   l.capn = 188;   // BD 帧里没有额定值，实际用 0x01 配置帧 off50=15000
   l.cyc = 246;
@@ -223,8 +226,10 @@ static void parseCell(const uint8_t *f, const Layout &l, BmsData &d) {
   }
   d.soc = soc;
 
-  d.capRemainAh = rd16(f + l.capr) / 1000.0f;
-  d.capNominalAh = (s_capNomAh > 0.1f) ? s_capNomAh : (rd32(f + l.capn) / 1000.0f);
+  // 剩余容量：帧里没有直接给 Ah（178 那个 12482 是静态记录），
+// 但 SOC 和额定容量都可靠，乘出来就是。63%×15Ah=9.45Ah，与 APP 的 9.4Ah 吻合。
+  d.capNominalAh = (s_capNomAh > 0.1f) ? s_capNomAh : 15.0f;
+  d.capRemainAh = d.soc * d.capNominalAh / 100.0f;
   d.cycles = rd32(f + l.cyc);
   d.cycleCapAh = rd32(f + l.cycc) / 1000.0f;
   d.mosCharge = f[l.mchg] != 0;
