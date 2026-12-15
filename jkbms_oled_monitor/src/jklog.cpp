@@ -8,6 +8,10 @@ static uint32_t s_dropBytes = 0;
 
 void jkLogInit() {
   // UART0：C3 的 UART0 默认脚就是 GPIO21(TX) / GPIO20(RX)，与 USB-JTAG(18/19) 不冲突。
+  // RX 缓冲必须放在 begin 之前设，默认只有 256 字节。实测发 100 个汉字（302 字节）
+  // 时整条在串口层就被吃掉，连"超长行已丢弃"的日志都不打，屏上更是一片安静——
+  // 排查时会误判成"MQTT 没通"。放到 1024，足够容纳任何一条合理的喊话。
+  Serial0.setRxBufferSize(1024);
   Serial0.begin(UART_BRIDGE_BAUD, SERIAL_8N1, PIN_UART_RX, PIN_UART_TX);
 
   // 上电时 ESP-01 会以 74880 波特率吐一段启动日志，我们按 115200 收到的是乱码。

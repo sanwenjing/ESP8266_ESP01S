@@ -337,6 +337,10 @@ static void updateHint() {
   }
 }
 
+// 提示类消息自动退场的时刻（0 = 不自动消失）。喊话一律不自动消失——
+// 人可能不在屏边，一转身它就没了等于没喊。只有"这是提示不是喊话"才用。
+static uint32_t s_msgHideAt = 0;
+
 static void render() {
   UiCtx ctx;
   ctx.connected = JkBms::isConnected();
@@ -350,6 +354,9 @@ static void render() {
   ctx.holdTargetMs = holdTargetMs();
   updateHint();
   ctx.hint = (millis() < s_hintUntil) ? 1 : 0;
+
+  // 提示类消息到点自己退场，别一直盖着屏幕。
+  if (s_msgHideAt && (int32_t)(millis() - s_msgHideAt) >= 0) clearMsg();
 
   // 远程喊话优先级最高：扫描、连接中、重试、运行页，一律先让位给它。
   // 之前这段只写在 Ui::main() 里，蓝牙连不上时喊话永远画不出来，
@@ -457,12 +464,19 @@ static void setMsg(const char *a, const char *b) {
   copyUtf8(g_msg1, sizeof(g_msg1), a);
   copyUtf8(g_msg2, sizeof(g_msg2), b ? b : "");
   g_msgMs = millis();
+  s_msgHideAt = 0;
+}
+
+static void setMsgFor(const char *a, const char *b, uint32_t ms) {
+  setMsg(a, b);
+  s_msgHideAt = millis() + ms;
 }
 
 static void clearMsg() {
   g_msg1[0] = 0;
   g_msg2[0] = 0;
   g_msgMs = 0;
+  s_msgHideAt = 0;
 }
 
 static void handleHashCmd(const char *p) {
@@ -535,6 +549,8 @@ static void pollUartCmd() {
         }
       } else if (s_cmdOverflow) {
         jkLogLine("[CMD] 超长行已丢弃");
+        // 静默丢弃是最难查的一种失败：屏上什么都不出现，发的人只会以为链路断了。
+        setMsgFor("喊话太长", "请少于42个字", 6000);
       }
       s_cmdLen = 0;
       s_cmdOverflow = false;
