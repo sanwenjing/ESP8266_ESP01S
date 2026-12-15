@@ -1,7 +1,7 @@
 #pragma once
 
 // ======== 版本 ========
-#define FW_VERSION "0.8.1"
+#define FW_VERSION "0.8.2"
 
 // ======== 引脚 ========
 // 屏幕排针顺序 GND / VCC / SCL / SDA，按顺序接

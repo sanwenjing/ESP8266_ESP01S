@@ -445,6 +445,45 @@ static void screenDiag(const BmsData &d, const UiCtx &ctx, bool stale) {
   }
 }
 
+// 按像素宽度折行：从 s 里切出能放进 maxW 的前半段，剩下给 out2。
+// 单色屏 128 宽，中文 15px 一个字，8 个字就是 120——再长必须折行，
+// 硬塞进一行只会被屏幕右边裁掉，看起来像"输出了乱码"。
+static void splitByWidth(const char *s, int maxW, char *out1, char *out2) {
+  int w = 0;
+  const char *p = s;
+  const char *cut = s;
+  while (*p) {
+    const char *q = p;
+    uint32_t cp = utf8Next(q);
+    int gw = glyphAdv(cp, false);
+    if (w + gw > maxW) break;
+    w += gw;
+    p = q;
+    cut = q;
+  }
+  size_t n = (size_t)(cut - s);
+  if (n > 95) n = 95;
+  memcpy(out1, s, n);
+  out1[n] = 0;
+  // 后半段也按宽度截一次，保证不越界
+  const char *r = cut;
+  int w2 = 0;
+  const char *cut2 = cut;
+  while (*r) {
+    const char *q = r;
+    uint32_t cp = utf8Next(q);
+    int gw = glyphAdv(cp, false);
+    if (w2 + gw > maxW) break;
+    w2 += gw;
+    r = q;
+    cut2 = q;
+  }
+  size_t m = (size_t)(cut2 - cut);
+  if (m > 95) m = 95;
+  memcpy(out2, cut, m);
+  out2[m] = 0;
+}
+
 // 远程喊话覆盖层：任何状态都优先画它——扫描、连接中、重试、运行页全部让位。
 // 原来这段只写在 Ui::main() 里，结果"蓝牙没连上"时喊话永远显示不出来，
 // 而那正是最需要用屏幕联络的时候（人站在车边等我发指令）。
@@ -456,12 +495,24 @@ bool Ui::msgOverlay() {
   u8g2.drawFrame(0, 0, 128, 64);
   u8g2.drawFrame(1, 1, 126, 62);
   if (blink) u8g2.drawFrame(3, 3, 122, 58);
-  // 14/30/46（两行）或 22/46（单行）：每行 15px，46+15=61 落在外框(62)之内。
-  // 原来是 20/36/52，第三行 52+15=67 直接出屏，被下边框切掉一半。
-  const char *m2 = msgLine2();
-  const bool two = (m2 && m2[0]);
-  txtC(two ? 14 : 22, m1);
-  if (two) txtC(30, m2);
+
+  char l1[96], l2[96];
+  const char *a = m1;
+  const char *b = msgLine2();
+  // 单行话术太长就自动折成两行。切点取总宽的一半，而不是"塞满第一行"——
+  // 否则 10 个字会折成 8+2，第二行孤零零一个字，看着像出了错。
+  const int tw = strW(m1, false);
+  if ((!b || !b[0]) && tw > 122) {
+    int half = tw / 2 + 8;
+    if (half > 122) half = 122;
+    splitByWidth(m1, half, l1, l2);
+    a = l1;
+    b = l2;
+  }
+  const bool two = (b && b[0]);
+  // 14/30/46：每行 15px，46+15=61 落在外框(62)之内。
+  txtC(two ? 14 : 22, a);
+  if (two) txtC(30, b);
   txtC(46, "按一下关闭");
   u8g2.sendBuffer();
   return true;

@@ -421,13 +421,26 @@ bool netEverSeen() { return s_netEver; }
 
 // 远程喊话：电脑端往 cmd 发 "#OK" / "#WAIT" 之类，屏上直接盖一屏字。
 // 人站在车边看不到聊天窗口，只能靠这块屏跟我联络，所以这个通道必须能反向说话。
-static char g_msg1[24] = {0};
-static char g_msg2[24] = {0};
+static char g_msg1[96] = {0};
+static char g_msg2[96] = {0};
 static uint32_t g_msgMs = 0;
 
 const char *msgLine1() { return g_msg1; }
 const char *msgLine2() { return g_msg2; }
 uint32_t msgAgeMs() { return g_msgMs ? (millis() - g_msgMs) : 0; }
+
+// 按 UTF-8 字符边界拷贝：超长时退到最近的字符起点再截断。
+// 原来直接用 strncpy(dst, src, 23)，第 23 字节正好落在一个汉字中间，
+// 留下半个 UTF-8 序列，屏上就渲染成两个怪字符——不是缺字，是切断了字。
+static void copyUtf8(char *dst, size_t dstSz, const char *src) {
+  size_t n = strlen(src);
+  if (n >= dstSz) {
+    n = dstSz - 1;
+    while (n > 0 && ((unsigned char)src[n] & 0xC0) == 0x80) n--;  // 回退到字符起始字节
+  }
+  memcpy(dst, src, n);
+  dst[n] = 0;
+}
 
 // 字库白名单：远程喊话和屏上提示可能出现的字，全写在这里。
 // gen_cnfont.py 只扫源码里的中文字符串（跳过注释），扫不到的字在屏上就是
@@ -441,10 +454,8 @@ __attribute__((used)) static const char *const kGlyphCharset =
     "蓝牙搜索找到台设备选中信号强无敌测久点稍等马上";
 
 static void setMsg(const char *a, const char *b) {
-  strncpy(g_msg1, a, sizeof(g_msg1) - 1);
-  g_msg1[sizeof(g_msg1) - 1] = 0;
-  strncpy(g_msg2, b ? b : "", sizeof(g_msg2) - 1);
-  g_msg2[sizeof(g_msg2) - 1] = 0;
+  copyUtf8(g_msg1, sizeof(g_msg1), a);
+  copyUtf8(g_msg2, sizeof(g_msg2), b ? b : "");
   g_msgMs = millis();
 }
 
