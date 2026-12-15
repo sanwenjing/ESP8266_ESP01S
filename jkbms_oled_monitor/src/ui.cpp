@@ -2,6 +2,7 @@
 
 #include <U8g2lib.h>
 #include <Wire.h>
+#include <mbedtls/base64.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -466,19 +467,35 @@ bool Ui::msgOverlay() {
   return true;
 }
 
-// 截屏：把 128x64 单色缓冲原样打成十六进制，电脑端解码成图片。
-// 屏上到底长什么样，靠嘴上描述永远对不准（字缺了？偏了？压到边框了？），
-// 这个函数就是远程的眼睛。每页 128 字节分成两次打，避免单行过长被桥截断。
+// 截屏：显存 1024 字节 → base64（1368 字符）→ 按 168 字符一行分 8 行发出。
+// 之前是 hex 每行 64 字节、共 16 行、无间隔，实测走串口桥时 3 次只收到 2 行，
+// 全被丢光——桥扛不住这种突发。现在换 base64（字符数少 33%）并加 80ms 行间隔。
 void Ui::dumpScreen() {
   const uint8_t *b = u8g2.getBufferPtr();
-  char line[176];
-  for (int p = 0; p < 8; p++) {
-    for (int half = 0; half < 2; half++) {
-      int n = snprintf(line, sizeof(line), "[SCR]%d%d ", p, half);
-      for (int x = half * 64; x < half * 64 + 64; x++) {
-        n += snprintf(line + n, sizeof(line) - n, "%02X", b[p * 128 + x]);
-      }
-      jkLogLine(line);
+  static char b64[1500];
+  size_t olen = 0;
+  int rc = mbedtls_base64_encode((unsigned char *)b64, sizeof(b64), &olen, b, 1024);
+  if (rc != 0) {
+    jkLogLine("[SCR]ERR");
+    return;
+  }
+  jkLogf("[SCR]LEN %u\n", (unsigned)olen);
+  const int CHUNK = 168;   // 4 的倍数，不破坏 base64 分组
+  int sent = 0;
+  for (size_t i = 0; i < olen; i += CHUNK) {
+    int n = (int)((olen - i) < (size_t)CHUNK ? (olen - i) : (size_t)CHUNK);
+    char line[200];
+    int pre = snprintf(line, sizeof(line), "[SCR]%03u ", (unsigned)i);
+    memcpy(line + pre, b64 + i, n);
+    line[pre + n] = 0;
+    jkLogLine(line);
+    sent++;
+    // 实测：连续 8 片，桥只转发前 6 片，后面固定被丢——它的缓冲大约就 1KB。
+    // 所以每 4 片停一下让它排空，分两批送。
+    if (sent % 4 == 0) {
+      delay(500);
+    } else {
+      delay(80);
     }
   }
   jkLogLine("[SCR]END");
