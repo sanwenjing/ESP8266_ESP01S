@@ -13,8 +13,11 @@
 #define PIN_BUTTON2  9      // 板载 BOOT 键（C3 SuperMini 上那颗按键）
 
 // ======== 屏幕 ========
-// 1 = SH1106（JMD1.3D 1.3 寸默认），0 = SSD1306（0.96 寸）
-#define OLED_SWITCH_SH1106 1
+// 0 = SSD1306（本项目用的是 0.96 寸 128×64，SSD1306）
+// 1 = SH1106（1.3 寸 JMD1.3D）
+// 配错的典型现象：整个画面往右偏 2px、右边被切——因为 SH1106 显存 132 列、
+// 起始列从 2 开始，跑到 128 列的 SSD1306 屏上就整体右移了。
+#define OLED_SWITCH_SH1106 0
 #define OLED_I2C_ADDR      0x3C
 
 // ======== 按键时长 ========
