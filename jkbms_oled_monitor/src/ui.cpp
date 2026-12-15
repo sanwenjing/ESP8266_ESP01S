@@ -572,6 +572,7 @@ static char s_b64[1500];
 static size_t s_b64Len = 0;
 static size_t s_b64Pos = 0;
 static uint32_t s_nextAt = 0;
+static uint32_t s_dumpAt = 0;
 
 void Ui::dumpScreenStart() {
   const uint8_t *b = u8g2.getBufferPtr();
@@ -579,6 +580,7 @@ void Ui::dumpScreenStart() {
   s_b64Len = 0;
   s_b64Pos = 0;
   s_nextAt = 0;
+  s_dumpAt = millis();
   g_dumping = true;   // 抓帧之后画面冻住，保证 9 片来自同一帧
   int rc = mbedtls_base64_encode((unsigned char *)s_b64, sizeof(s_b64), &olen, b, 1024);
   if (rc != 0 || olen == 0) {
@@ -591,7 +593,17 @@ void Ui::dumpScreenStart() {
 }
 
 void Ui::dumpPoll() {
-  if (!g_dumping || s_b64Len == 0) return;
+  if (!g_dumping) return;
+  // 兜底解冻。正常 9 片只要 2.3 秒；一旦中途被蓝牙连接阻塞、或编码失败把
+  // s_b64Len 清成 0，原来的 `if (!g_dumping || s_b64Len == 0) return;` 会永远
+  // return 而 g_dumping 一直是 true，render() 从此不画——实测屏停在
+  // "正在连接 第6次" 一动不动，看着像死机。这里强制解冻。
+  if (s_b64Len == 0 || millis() - s_dumpAt > 8000) {
+    g_dumping = false;
+    s_b64Len = 0;
+    jkLogLine("[SCR]TIMEOUT 强制解冻");
+    return;
+  }
   // 片间间隔必须自己控：主循环一圈只要几毫秒，不控的话 9 片会在 50ms 内全灌进去，
   // 桥的缓冲瞬间爆掉，一片都出不来（实测成功率掉到 3/10）。
   if (millis() < s_nextAt) return;

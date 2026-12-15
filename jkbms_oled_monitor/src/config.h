@@ -33,7 +33,10 @@
 #define POLL_INTERVAL_MS   1000   // 每秒向保护板要一次实时数据
 #define DEVINFO_INTERVAL_MS 60000 // 每分钟要一次设备信息
 #define RECONNECT_MIN_MS   6000
-#define RECONNECT_MAX_MS   30000
+// 重试间隔上限。原来 30 秒，但单次连接尝试本身就要卡 30 秒（Bluedroid 的
+// 链路超时掐不动，CONNECT_TIMEOUT_S 那个 12 秒在 GAP 握手阶段不生效），
+// 两段叠起来一轮 60 秒，屏上看着像"半天不动"。压到 15 秒后一轮约 45 秒。
+#define RECONNECT_MAX_MS   15000
 #define CONNECT_TIMEOUT_S  12     // 单次连接超时（弱信号握手慢，别设太短）
 #define CONNECT_ABORT_MS   15000  // 连接任务卡住多少毫秒就强制结束（实测连上只要 0.5 秒）
 #define SPLASH_MS          1500
