@@ -12,6 +12,9 @@ struct UiCtx {
   bool dlgConfirm = false;
   uint32_t heldMs = 0;
   uint32_t holdTargetMs = 0;
+  // 引导提示：数据第一次就绪时盖一屏，直接告诉用户屏上能按什么。
+  // 0=不显示，1=数据已就绪
+  uint8_t hint = 0;
 };
 
 namespace Ui {

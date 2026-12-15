@@ -443,6 +443,17 @@ void Ui::main(int screen, int cellScreens, const UiCtx &ctx) {
 
   u8g2.clearBuffer();
 
+  if (ctx.hint == 1) {
+    // 数据刚到手时盖一屏，把"能按什么"直接写在屏上，
+    // 省得用户拿着板子在车边猜按钮干什么用的。
+    txtC(18, "数据已就绪");
+    txtC(33, "轻按 = 换页");
+    txtC(48, "长按3秒 = 确定");
+    u8g2.drawFrame(0, 0, 128, 64);
+    u8g2.sendBuffer();
+    return;
+  }
+
   if (screen == 0) {
     screenOverview(d, ctx, stale);
   } else if (screen >= 1 && screen <= cellScreens) {

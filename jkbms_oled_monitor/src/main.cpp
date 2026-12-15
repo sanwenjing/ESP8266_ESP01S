@@ -320,6 +320,21 @@ static void computeScreens() {
   if (g_screen >= total) g_screen = 0;
 }
 
+// 数据第一次到手时，在屏上留一屏操作说明（8 秒）。
+// 断开后清标志，下次重连会再提示一次。
+static bool s_hintShown = false;
+static uint32_t s_hintUntil = 0;
+
+static void updateHint() {
+  const bool fresh = JkBms::isConnected() && JkBms::lastFrameAgeMs() < 1500;
+  if (fresh && !s_hintShown) {
+    s_hintShown = true;
+    s_hintUntil = millis() + 8000;
+  } else if (!JkBms::isConnected() || JkBms::lastFrameAgeMs() > 10000) {
+    s_hintShown = false;
+  }
+}
+
 static void render() {
   UiCtx ctx;
   ctx.connected = JkBms::isConnected();
@@ -331,6 +346,8 @@ static void render() {
   ctx.dlgConfirm = g_dlgConfirm;
   ctx.heldMs = heldMs();
   ctx.holdTargetMs = holdTargetMs();
+  updateHint();
+  ctx.hint = (millis() < s_hintUntil) ? 1 : 0;
 
   // 重置框优先级最高：不管当前停在扫描、连接中还是运行页，都要盖出来。
   // 之前只在运行页画，所以卡在"连接中"时按出框也看不见。
