@@ -267,6 +267,7 @@ void Ui::message(const char *l1, const char *l2) {
 // 用来在屏上直接告诉用户"现在这套链路通不通、能不能开始测"。
 extern bool netLinkOk();
 extern bool netEverSeen();
+extern bool g_edgeTest;
 
 static void drawStatusBar(bool connected, int rssi, bool stale) {
   char b[16];
@@ -495,6 +496,25 @@ static void splitByWidth(const char *s, int maxW, char *out1, char *out2) {
 // 原来这段只写在 Ui::main() 里，结果"蓝牙没连上"时喊话永远显示不出来，
 // 而那正是最需要用屏幕联络的时候（人站在车边等我发指令）。
 bool Ui::msgOverlay() {
+  // 边缘自检页：故意把框线画在最外一圈，肉眼判断可视区和列偏移。
+  // 截图看这个页面是没用的——截的是显存，偏移发生在显存到面板之间。
+  if (g_edgeTest) {
+    u8g2.clearBuffer();
+    u8g2.drawFrame(0, 0, 128, 64);          // 最外一圈
+    for (int i = 0; i < 3; i++) {           // 左右刻度，越靠边越能看出被切
+      int y = 12 + i * 20;
+      u8g2.drawLine(0, y, 7, y);
+      u8g2.drawLine(127, y, 120, y);
+    }
+    u8g2.drawBox(0, 0, 3, 3);               // 四角实心块
+    u8g2.drawBox(125, 0, 3, 3);
+    u8g2.drawBox(0, 61, 3, 3);
+    u8g2.drawBox(125, 61, 3, 3);
+    txtC(24, "边缘自检");
+    txtC(42, "看四角是否全");
+    u8g2.sendBuffer();
+    return true;
+  }
   const char *m1 = msgLine1();
   if (!m1 || !m1[0]) return false;
   const bool blink = ((msgAgeMs() / 500) % 2) == 0;

@@ -150,9 +150,15 @@ static void applyResetConfirm() {
 static void render();
 static void clearMsg();
 
+// 边缘自检页（喊话 "# EDGE" 触发）：把框线和角块直接画在最外一列/一行，
+// 人眼一看就知道屏的可视区是不是比 128×64 小，或者控制器有没有 2px 列偏移。
+// 这种事只能靠肉眼看——截屏读的是显存，偏移发生在显存到面板之间，图上看不出来。
+bool g_edgeTest = false;
+
 static void onShortPress() {
-  // 屏上正盖着远程喊话：按一下就是关掉它，不翻页
-  if (msgLine1()[0]) {
+  // 屏上正盖着远程喊话或边缘自检页：按一下就是关掉它，不翻页
+  if (msgLine1()[0] || g_edgeTest) {
+    g_edgeTest = false;
     clearMsg();
     render();
     return;
@@ -489,7 +495,8 @@ static void handleHashCmd(const char *p) {
   if (!strncmp(p, "GO", 2)) { setMsg("请拧转把", "保持 15 秒"); return; }
   if (!strncmp(p, "STOP", 4)) { setMsg("可以松手", "等我看结果"); return; }
   if (!strncmp(p, "CHECK", 5)) { setMsg("请检查板子", "是否断电"); return; }
-  if (!strncmp(p, "CLEAR", 5)) { clearMsg(); return; }
+  if (!strncmp(p, "CLEAR", 5)) { g_edgeTest = false; clearMsg(); return; }
+  if (!strncmp(p, "EDGE", 4)) { g_edgeTest = true; clearMsg(); return; }
   if (*p) { setMsg(p, ""); return; }              // # 任意文字
 }
 
