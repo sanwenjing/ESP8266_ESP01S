@@ -28,9 +28,16 @@ static U8G2_SSD1306_128X64_NONAME_F_HW_I2C u8g2(U8G2_R0, U8X8_PIN_NONE);
 #define BAR 0
 
 // ---------------- 中文 + ASCII 混排 ----------------
+// 字库 3759 条、按 cp 升序，用二分找。原来线性扫 291 条还行，
+// 全量字库下每屏上百个字符 × 3759 次比较会把刷新拖到几十毫秒。
 static const CnGlyph *findGlyph(uint32_t cp) {
-  for (uint16_t i = 0; i < CN_GLYPHS_COUNT; i++) {
-    if (CN_GLYPHS[i].cp == cp) return &CN_GLYPHS[i];
+  int lo = 0, hi = (int)CN_GLYPHS_COUNT - 1;
+  while (lo <= hi) {
+    int mid = (lo + hi) >> 1;
+    uint32_t v = CN_GLYPHS[mid].cp;
+    if (v == cp) return &CN_GLYPHS[mid];
+    if (v < cp) lo = mid + 1;
+    else hi = mid - 1;
   }
   return nullptr;
 }

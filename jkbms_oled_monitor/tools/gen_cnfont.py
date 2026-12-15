@@ -1,11 +1,16 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""从 ui.cpp / main.cpp 里提取所有中文字，渲染成 14px 1bpp 点阵，生成 src/cnfont.h + src/cnfont.cpp。
+"""生成 GB2312 一级汉字（3755 字）+ 源码中文字的点阵，输出 src/cnfont.h + src/cnfont.cpp。
 
 用法（在工程根目录）：
-    python tools/gen_cnfont.py
+    python tools/gen_cnfont.py            # 全量（默认）
+    python tools/gen_cnfont.py --slim     # 只收源码里的字（省 Flash，缺字会画空白）
 
-依赖：pillow、Windows 自带 simhei.ttf。改了界面文字后重跑一次即可。
+为什么默认全量：早期只收源码字面量 + 白名单，用户远程喊话时只要出现表外的字，
+屏上就是一块空白——"三""好"这种常用字都能缺，看着像乱码。补一次字要重烧一次，
+不划算。3755 字点阵约 110KB，Flash 从 677KB 涨到 790KB（分区 1.3MB），完全放得下。
+
+依赖：pillow、Windows 自带 simhei.ttf。
 """
 import os
 import re
@@ -25,7 +30,19 @@ THRESHOLD = 128
 CJK = re.compile(r"[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]")
 
 
-def collect_chars():
+def gb2312_level1():
+    """GB2312 一级汉字：区 16–55（0xB0A1–0xD7F9），3755 字，按拼音排。"""
+    out = []
+    for hi in range(0xB0, 0xD8):
+        for lo in range(0xA1, 0xFF):
+            try:
+                out.append(bytes([hi, lo]).decode("gb2312"))
+            except UnicodeDecodeError:
+                continue
+    return out
+
+
+def collect_chars(slim=False):
     chars = set()
     for path in SRC:
         with open(path, encoding="utf-8") as f:
@@ -36,6 +53,8 @@ def collect_chars():
                     continue
                 for ch in CJK.findall(line):
                     chars.add(ch)
+    if not slim:
+        chars.update(gb2312_level1())
     return sorted(chars)
 
 
@@ -60,7 +79,8 @@ def render(ch, font):
 
 
 def main():
-    chars = collect_chars()
+    slim = "--slim" in sys.argv
+    chars = collect_chars(slim)
     if not chars:
         print("没找到中文，检查 src/ui.cpp 是否已改")
         return 1
@@ -73,7 +93,7 @@ def main():
         entries.append((ord(ch), w, adv, len(blob)))
         blob += data
 
-    if len(blob) > 65535:
+    if len(blob) > 262144:
         print("点阵太大：%d 字节" % len(blob))
         return 1
 
@@ -86,7 +106,7 @@ def main():
                 "  uint32_t cp;   // Unicode\n"
                 "  uint8_t w;     // 位图宽（像素）\n"
                 "  uint8_t adv;   // 步进宽（像素）\n"
-                "  uint16_t off;  // 在 CN_BLOB 里的偏移\n"
+                "  uint32_t off;  // 在 CN_BLOB 里的偏移（全量字库超 64KB，必须 32 位）\n"
                 "} CnGlyph;\n\n")
         f.write("extern const CnGlyph CN_GLYPHS[];\n")
         f.write("extern const uint16_t CN_GLYPHS_COUNT;\n")

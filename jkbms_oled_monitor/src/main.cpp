@@ -399,7 +399,9 @@ static void render() {
 // ESP-01 桥把 MQTT 下行消息原样写进 UART0，这里解析成动作。
 // 约定：单字符 + 换行。只认下面几条，其余字节一律忽略并打印一行——
 // 桥上万一有人乱发东西，绝不能让板子重启或改状态。
-static char s_cmdBuf[48];
+// 128 字节够放 42 个汉字。原来是 48：一条 30 字的喊话要 90 字节，直接溢出被整行丢掉，
+// 屏上什么都不显示，很容易误判成"命令没发出去"。
+static char s_cmdBuf[128];
 static uint8_t s_cmdLen = 0;
 static bool s_cmdOverflow = false;
 
@@ -442,11 +444,9 @@ static void copyUtf8(char *dst, size_t dstSz, const char *src) {
   dst[n] = 0;
 }
 
-// 字库白名单：远程喊话和屏上提示可能出现的字，全写在这里。
-// gen_cnfont.py 只扫源码里的中文字符串（跳过注释），扫不到的字在屏上就是
-// "留个空位、什么都不画"，看起来像乱码或没居中。所以新增话术时先把字加进来，
-// 再重新跑 python tools/gen_cnfont.py。
-// 运行时这个常量不参与任何逻辑，只是给生成脚本看的。
+// 字库白名单：gen_cnfont.py 默认收 GB2312 一级全部 3755 字，这个常量其实已经
+// 不起作用了，留着是为了 --slim 模式（只收源码字）下还能编译。
+// 现在字基本不缺，"三""好"这类常用字以前就是漏在白名单外的。
 __attribute__((used)) static const char *const kGlyphCharset =
     "桥通断了已开连接正在扫描数据超时等待测试完毕可以上来请拧转把保持秒松手看结果"
     "检查板子否断电清除按一下关闭第次重试信号弱靠近车身电压电流功率温度循环均"
@@ -552,7 +552,7 @@ static void pollUartCmd() {
       } else if (s_cmdLen < sizeof(s_cmdBuf) - 1) {
         s_cmdBuf[s_cmdLen++] = (char)c;
       } else {
-        s_cmdOverflow = true;  // 超过 47 字节：丢到下一个换行为止
+        s_cmdOverflow = true;  // 超过 127 字节：丢到下一个换行为止
       }
   }
 }
