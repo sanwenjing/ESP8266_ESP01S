@@ -8,6 +8,7 @@
 
 #include "cnfont.h"
 #include "config.h"
+#include "jklog.h"
 
 #if OLED_SWITCH_SH1106
 static U8G2_SH1106_128X64_NONAME_F_HW_I2C u8g2(U8G2_R0, U8X8_PIN_NONE);
@@ -443,27 +444,55 @@ static void screenDiag(const BmsData &d, const UiCtx &ctx, bool stale) {
   }
 }
 
+// 远程喊话覆盖层：任何状态都优先画它——扫描、连接中、重试、运行页全部让位。
+// 原来这段只写在 Ui::main() 里，结果"蓝牙没连上"时喊话永远显示不出来，
+// 而那正是最需要用屏幕联络的时候（人站在车边等我发指令）。
+bool Ui::msgOverlay() {
+  const char *m1 = msgLine1();
+  if (!m1 || !m1[0]) return false;
+  const bool blink = ((msgAgeMs() / 500) % 2) == 0;
+  u8g2.clearBuffer();
+  u8g2.drawFrame(0, 0, 128, 64);
+  u8g2.drawFrame(1, 1, 126, 62);
+  if (blink) u8g2.drawFrame(3, 3, 122, 58);
+  // 14/30/46（两行）或 22/46（单行）：每行 15px，46+15=61 落在外框(62)之内。
+  // 原来是 20/36/52，第三行 52+15=67 直接出屏，被下边框切掉一半。
+  const char *m2 = msgLine2();
+  const bool two = (m2 && m2[0]);
+  txtC(two ? 14 : 22, m1);
+  if (two) txtC(30, m2);
+  txtC(46, "按一下关闭");
+  u8g2.sendBuffer();
+  return true;
+}
+
+// 截屏：把 128x64 单色缓冲原样打成十六进制，电脑端解码成图片。
+// 屏上到底长什么样，靠嘴上描述永远对不准（字缺了？偏了？压到边框了？），
+// 这个函数就是远程的眼睛。每页 128 字节分成两次打，避免单行过长被桥截断。
+void Ui::dumpScreen() {
+  const uint8_t *b = u8g2.getBufferPtr();
+  char line[176];
+  for (int p = 0; p < 8; p++) {
+    for (int half = 0; half < 2; half++) {
+      int n = snprintf(line, sizeof(line), "[SCR]%d%d ", p, half);
+      for (int x = half * 64; x < half * 64 + 64; x++) {
+        n += snprintf(line + n, sizeof(line) - n, "%02X", b[p * 128 + x]);
+      }
+      jkLogLine(line);
+    }
+  }
+  jkLogLine("[SCR]END");
+}
+
 void Ui::main(int screen, int cellScreens, const UiCtx &ctx) {
   BmsData d = JkBms::snapshot();
   BmsDeviceInfo info = JkBms::deviceInfo();
   bool stale = (!ctx.connected || JkBms::lastFrameAgeMs() > 10000) && d.valid;
 
-  u8g2.clearBuffer();
-
   // 远程喊话优先级最高：盖住一切，边闪边显示，远处也能一眼看到。
-  const char *m1 = msgLine1();
-  if (m1 && m1[0]) {
-    const bool blink = ((msgAgeMs() / 500) % 2) == 0;
-    u8g2.drawFrame(0, 0, 128, 64);
-    u8g2.drawFrame(1, 1, 126, 62);
-    if (blink) u8g2.drawFrame(3, 3, 122, 58);
-    txtC(20, m1);
-    const char *m2 = msgLine2();
-    if (m2 && m2[0]) txtC(36, m2);
-    txtC(52, "按一下关闭");
-    u8g2.sendBuffer();
-    return;
-  }
+  if (msgOverlay()) return;
+
+  u8g2.clearBuffer();
 
   if (ctx.hint == 1) {
     // 数据刚到手时盖一屏，把"能按什么"直接写在屏上，

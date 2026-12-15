@@ -33,5 +33,7 @@ void connecting(const char *mac, int attempt);
 void retry(const char *mac, int attempt, int inSec, bool weak);
 void message(const char *l1, const char *l2);
 void resetDialog(bool confirm);   // 重置确认框，任何页面都能盖在上面
+bool msgOverlay();                // 远程喊话覆盖层：有内容就画并返回 true
+void dumpScreen();                // 把当前显存打成 hex 输出，供电脑端还原成图片
 void main(int screen, int cellScreens, const UiCtx &ctx);
 }  // namespace Ui

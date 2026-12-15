@@ -351,7 +351,12 @@ static void render() {
   updateHint();
   ctx.hint = (millis() < s_hintUntil) ? 1 : 0;
 
-  // 重置框优先级最高：不管当前停在扫描、连接中还是运行页，都要盖出来。
+  // 远程喊话优先级最高：扫描、连接中、重试、运行页，一律先让位给它。
+  // 之前这段只写在 Ui::main() 里，蓝牙连不上时喊话永远画不出来，
+  // 而"连不上"恰恰是最需要它的时候。
+  if (Ui::msgOverlay()) return;
+
+  // 重置框优先级次之：不管当前停在扫描、连接中还是运行页，都要盖出来。
   // 之前只在运行页画，所以卡在"连接中"时按出框也看不见。
   if (ctx.dlgOpen) {
     Ui::resetDialog(ctx.dlgConfirm);
@@ -424,6 +429,17 @@ const char *msgLine1() { return g_msg1; }
 const char *msgLine2() { return g_msg2; }
 uint32_t msgAgeMs() { return g_msgMs ? (millis() - g_msgMs) : 0; }
 
+// 字库白名单：远程喊话和屏上提示可能出现的字，全写在这里。
+// gen_cnfont.py 只扫源码里的中文字符串（跳过注释），扫不到的字在屏上就是
+// "留个空位、什么都不画"，看起来像乱码或没居中。所以新增话术时先把字加进来，
+// 再重新跑 python tools/gen_cnfont.py。
+// 运行时这个常量不参与任何逻辑，只是给生成脚本看的。
+__attribute__((used)) static const char *const kGlyphCharset =
+    "桥通断了已开连接正在扫描数据超时等待测试完毕可以上来请拧转把保持秒松手看结果"
+    "检查板子否断电清除按一下关闭第次重试信号弱靠近车身电压电流功率温度循环均"
+    "衡压差单体最高低满充放保护告警正常异常重启版本固件时间准备开始记录中完成"
+    "蓝牙搜索找到台设备选中信号强无敌测久点稍等马上";
+
 static void setMsg(const char *a, const char *b) {
   strncpy(g_msg1, a, sizeof(g_msg1) - 1);
   g_msg1[sizeof(g_msg1) - 1] = 0;
@@ -439,6 +455,9 @@ static void clearMsg() {
 }
 
 static void handleHashCmd(const char *p) {
+  // "# GO" 和 "#GO" 一视同仁：先吃掉前导空格再匹配关键字。
+  // 之前空格被当成正文，导致 "# GO" 被判成"自定义文字 GO"，内置话术全部失效。
+  while (*p == ' ') p++;
   if (!strncmp(p, "NET", 3)) return;              // 纯心跳，只刷网OK
   if (!strncmp(p, "OK", 2)) { setMsg("测试完毕", "可以上来了"); return; }
   if (!strncmp(p, "WAIT", 4)) { setMsg("正在抓数据", "请保持不动"); return; }
@@ -446,7 +465,7 @@ static void handleHashCmd(const char *p) {
   if (!strncmp(p, "STOP", 4)) { setMsg("可以松手", "等我看结果"); return; }
   if (!strncmp(p, "CHECK", 5)) { setMsg("请检查板子", "是否断电"); return; }
   if (!strncmp(p, "CLEAR", 5)) { clearMsg(); return; }
-  if (p[0] == ' ' && p[1]) { setMsg(p + 1, ""); return; }  // # 任意文字
+  if (*p) { setMsg(p, ""); return; }              // # 任意文字
 }
 
 static void pollUartCmd() {
@@ -489,6 +508,10 @@ static void pollUartCmd() {
             jkLogLine("[CMD] H ok 导出最近一帧原始字节");
             JkBms::dumpRaw();
             break;
+          case 'P':
+            jkLogLine("[CMD] P ok 截屏导出显存");
+            Ui::dumpScreen();
+            break;
           case '?':
             jkLogf("[CMD] ? ok st=%d rssi=%d 帧=%lu 坏帧=%lu 丢=%lu\n", (int)st,
                           (int)JkBms::rssi(), (unsigned long)JkBms::frameCount(),
@@ -504,19 +527,22 @@ static void pollUartCmd() {
       }
       s_cmdLen = 0;
       s_cmdOverflow = false;
-    } else if (c == ' ' || c == '\t') {
-      // 忽略空白
-    } else if (c < 0x20 || c > 0x7E) {
-      // 非可打印字节 = 噪声。ESP8266 上电时会以 74880 波特率吐一段启动日志，
-      // C3 按 115200 收到的就是这种乱码，没有换行，会把命令缓冲塞满。
-      // 直接清空，不要让它累积成"超长行"。
+    } else if (c < 0x20) {
+      // 控制字符当噪声清空；但空格必须保留 —— "# 文字" 这个格式里，
+      // 空格就是分隔符。之前把空格也过滤掉，" 桥通了" 变成 "#桥通了"，
+      // 判 p[0]==' ' 永远不成立，喊话全军覆没。
       s_cmdLen = 0;
       s_cmdOverflow = false;
-    } else if (s_cmdLen < sizeof(s_cmdBuf) - 1) {
-      s_cmdBuf[s_cmdLen++] = (char)c;
-    } else {
-      s_cmdOverflow = true;  // 超过 47 字节：丢到下一个换行为止
-    }
+    } else if (s_cmdLen == 0 && c > 0x7E) {
+        // 行首出现非 ASCII，基本就是 ESP-01 上电时 74880 的乱码，丢掉；
+        // 但行内（s_cmdLen>0）必须放行，否则中文喊话的 UTF-8 字节会被当噪声清掉。
+        s_cmdLen = 0;
+        s_cmdOverflow = false;
+      } else if (s_cmdLen < sizeof(s_cmdBuf) - 1) {
+        s_cmdBuf[s_cmdLen++] = (char)c;
+      } else {
+        s_cmdOverflow = true;  // 超过 47 字节：丢到下一个换行为止
+      }
   }
 }
 
