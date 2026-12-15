@@ -254,22 +254,35 @@ void Ui::message(const char *l1, const char *l2) {
   u8g2.sendBuffer();
 }
 
+// 由 main.cpp 提供：最近是否收到过桥下发的网络心跳（#NET）。
+// 用来在屏上直接告诉用户"现在这套链路通不通、能不能开始测"。
+extern bool netLinkOk();
+
 static void drawStatusBar(bool connected, int rssi, bool stale) {
   char b[16];
+  const bool net = netLinkOk();
   if (connected) {
     txt(0, BAR, "已连接");
     snprintf(b, sizeof(b), "%d", rssi);
     txt(strW("已连接", false) + 2, BAR, b);
-    txtR(126, BAR, stale ? "延时" : "实时");
   } else {
     txt(0, BAR, "未连接");
-    txtR(126, BAR, "等待");
   }
+  txtR(126, BAR, net ? "网OK" : "网断");
   u8g2.drawHLine(0, 15, 128);
 }
 
 static void screenOverview(const BmsData &d, const UiCtx &ctx, bool stale) {
   drawStatusBar(ctx.connected, ctx.rssi, stale);
+  char b[32];
+  if (stale && d.valid) {
+    // 数据不再新鲜时绝不显示旧数值：昨天剩下的 12.5Ah 冒充今天实时电量，
+    // 比读错字段更危险——用户会以为还有电，实际半路就没。
+    txtC(L2, "数据超时");
+    snprintf(b, sizeof(b), "%lu 秒未更新", (unsigned long)(JkBms::lastFrameAgeMs() / 1000));
+    txtC(L3, b);
+    return;
+  }
   if (!d.valid) {
     txtC(L2, "等数据");
     // 第三行放探测摘要（如 P1N w1/1 rx0）：连上但收不到数时，一眼能看出试过哪种组合
@@ -278,7 +291,6 @@ static void screenOverview(const BmsData &d, const UiCtx &ctx, bool stale) {
     return;
   }
 
-  char b[32];
   txt(0, L1, "总压");
   snprintf(b, sizeof(b), "%.2fV", d.packVoltage);
   txtB(34, L1, b);
@@ -427,7 +439,7 @@ static void screenDiag(const BmsData &d, const UiCtx &ctx, bool stale) {
 void Ui::main(int screen, int cellScreens, const UiCtx &ctx) {
   BmsData d = JkBms::snapshot();
   BmsDeviceInfo info = JkBms::deviceInfo();
-  bool stale = !ctx.connected || JkBms::lastFrameAgeMs() > 4000;
+  bool stale = (!ctx.connected || JkBms::lastFrameAgeMs() > 10000) && d.valid;
 
   u8g2.clearBuffer();
 

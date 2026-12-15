@@ -382,6 +382,14 @@ static bool s_cmdOverflow = false;
 static uint32_t s_uartRxDbg = 0;   // 诊断用：UART0 到底收到过多少字节
 static uint32_t s_uartRawDbg = 0;
 
+// 网络心跳：电脑端每 5 秒往 <prefix>/<devid>/cmd 发一条 "#NET"，
+// 桥会原样写进串口。收到就证明 "桥→MQTT→远端" 这一路是通的。
+// 屏上据此显示 网OK / 网断，省得用户下去一趟才发现根本没在收数。
+static volatile uint32_t s_netLastMs = 0;
+static volatile bool s_netEver = false;
+
+bool netLinkOk() { return s_netEver && (millis() - s_netLastMs < 20000UL); }
+
 static void pollUartCmd() {
   while (Serial0.available() > 0) {
     int c = Serial0.read();
@@ -395,6 +403,13 @@ static void pollUartCmd() {
     if (c == '\n' || c == '\r') {
       if (s_cmdLen > 0 && !s_cmdOverflow) {
         s_cmdBuf[s_cmdLen] = 0;
+        if (s_cmdBuf[0] == '#') {   // 网络心跳，只刷新标志，不打印（5 秒一条会刷屏）
+          s_netLastMs = millis();
+          s_netEver = true;
+          s_cmdLen = 0;
+          s_cmdOverflow = false;
+          continue;
+        }
         char cc = (char)toupper((unsigned char)s_cmdBuf[0]);
         switch (cc) {
           case 'R':
