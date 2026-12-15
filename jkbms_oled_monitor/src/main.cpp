@@ -343,11 +343,13 @@ static void updateHint() {
   }
 }
 
-// 提示类消息自动退场的时刻（0 = 不自动消失）。喊话一律不自动消失——
-// 人可能不在屏边，一转身它就没了等于没喊。只有"这是提示不是喊话"才用。
+// 提示类消息自动退场的时刻（0 = 不自动消失）。喊话也走倒计时——按不到按钮时靠它兜底。
 static uint32_t s_msgHideAt = 0;
 
 static void render() {
+  // 正在截屏：画面必须定住，否则 9 片来自不同帧，拼出来的图会缺块。
+  extern bool g_dumping;
+  if (g_dumping) return;
   UiCtx ctx;
   ctx.connected = JkBms::isConnected();
   ctx.rssi = JkBms::rssi();
@@ -361,8 +363,11 @@ static void render() {
   updateHint();
   ctx.hint = (millis() < s_hintUntil) ? 1 : 0;
 
-  // 提示类消息到点自己退场，别一直盖着屏幕。
-  if (s_msgHideAt && (int32_t)(millis() - s_msgHideAt) >= 0) clearMsg();
+  // 提示类/喊话到点自己退场，别一直盖着屏幕。
+  if (s_msgHideAt && (int32_t)(millis() - s_msgHideAt) >= 0) {
+    jkLogLine("[MSG] 倒计时到，自动关闭");
+    clearMsg();
+  }
 
   // 远程喊话优先级最高：扫描、连接中、重试、运行页，一律先让位给它。
   // 之前这段只写在 Ui::main() 里，蓝牙连不上时喊话永远画不出来，
@@ -470,7 +475,15 @@ static void setMsg(const char *a, const char *b) {
   copyUtf8(g_msg1, sizeof(g_msg1), a);
   copyUtf8(g_msg2, sizeof(g_msg2), b ? b : "");
   g_msgMs = millis();
-  s_msgHideAt = 0;
+  // 喊话也走倒计时：按不到按钮时靠它兜底。
+  s_msgHideAt = millis() + MSG_AUTO_CLOSE_MS;
+}
+
+// 剩余秒数，给屏幕画"按一下关 15s"用；-1 表示不会自动关。
+int msgRemainS() {
+  if (!s_msgHideAt) return -1;
+  int32_t d = (int32_t)(s_msgHideAt - millis());
+  return d > 0 ? (int)((d + 999) / 1000) : 0;
 }
 
 static void setMsgFor(const char *a, const char *b, uint32_t ms) {

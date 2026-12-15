@@ -59,10 +59,19 @@
 // 换板子要重新定位偏移时改回 1。
 #define DIAG_FRAME 0
 
+// ======== 喊话弹窗 ========
+// 自动关闭兜底 15 秒。原来必须按键才关，可人在车边戴着手套、或者按键位置别扭，
+// 按不到就一直盖着数据页——比"消息消失太快"更烦。按键仍然随时能关，两条路并存。
+// 屏上第三行会显示剩余秒数，不然用户不知道它会不会突然走。
+#define MSG_AUTO_CLOSE_MS  15000
+
 // ======== 串口桥（ESP-01 / MQTT） ========
 // UART0 与 USB 日志双路并行：USB 用于现场烧录，UART0 接 ESP-01 透明桥。
 // C3 的 UART0 默认脚 = GPIO21(TX) / GPIO20(RX)，与 USB-JTAG(18/19) 不冲突。
 #define UART_BRIDGE_BAUD     115200
 #define PIN_UART_TX          21
 #define PIN_UART_RX          20
-#define UART_BRIDGE_WAIT_MS  50     // UART0 缓冲满时最多等这么久，超时按行丢弃并计数
+#define UART_BRIDGE_WAIT_MS  150    // UART0 缓冲满时最多等这么久，超时按行丢弃并计数
+                                    // 原来是 50ms：截图时 9 片连着发，桥还在把上一片
+                                    // 发到 MQTT，50ms 等不出来就直接丢，表现为"图缺一块"。
+                                    // 150ms 足够让它排空，代价只是主循环最坏卡一下。

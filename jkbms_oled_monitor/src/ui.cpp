@@ -268,6 +268,7 @@ void Ui::message(const char *l1, const char *l2) {
 extern bool netLinkOk();
 extern bool netEverSeen();
 extern bool g_edgeTest;
+extern int msgRemainS();
 
 static void drawStatusBar(bool connected, int rssi, bool stale) {
   char b[16];
@@ -542,10 +543,21 @@ bool Ui::msgOverlay() {
   // 13/29/45：每行 15px，45+15=60，落在外框下沿(61)之内且不压线。
   txtC(two ? 13 : 21, a);
   if (two) txtC(29, b);
-  txtC(45, "按一下关闭");
+  // 第三行带上剩余秒数，让人知道它不会突然消失。
+  char close[24];
+  int rs = msgRemainS();
+  if (rs > 0) snprintf(close, sizeof(close), "按一下关 %ds", rs);
+  else strcpy(close, "按一下关闭");
+  txtC(45, close);
   u8g2.sendBuffer();
   return true;
 }
+
+// 截屏期间禁止重绘。dumpScreen 要花 1 秒多（9 片 + 两次 500ms 排空），
+// 这期间主循环还在按 200ms 刷 render，会把 buffer 改掉——结果 9 片来自不同帧，
+// 拼出来的图缺块、错位、内容对不上。喊话页每半秒闪一次，最容易撞上，所以以前
+// 在弹窗上截屏经常"少半张"。
+bool g_dumping = false;
 
 // 截屏：显存 1024 字节 → base64（1368 字符）→ 按 168 字符一行分 8 行发出。
 // 之前是 hex 每行 64 字节、共 16 行、无间隔，实测走串口桥时 3 次只收到 2 行，
@@ -553,9 +565,11 @@ bool Ui::msgOverlay() {
 void Ui::dumpScreen() {
   const uint8_t *b = u8g2.getBufferPtr();
   static char b64[1500];
+  g_dumping = true;   // 从这一刻起冻结画面，别让 render 改 buffer
   size_t olen = 0;
   int rc = mbedtls_base64_encode((unsigned char *)b64, sizeof(b64), &olen, b, 1024);
   if (rc != 0) {
+    g_dumping = false;
     jkLogLine("[SCR]ERR");
     return;
   }
@@ -579,6 +593,7 @@ void Ui::dumpScreen() {
     }
   }
   jkLogLine("[SCR]END");
+  g_dumping = false;   // 解冻，恢复正常刷新
 }
 
 void Ui::main(int screen, int cellScreens, const UiCtx &ctx) {
