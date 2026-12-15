@@ -499,9 +499,11 @@ bool Ui::msgOverlay() {
   if (!m1 || !m1[0]) return false;
   const bool blink = ((msgAgeMs() / 500) % 2) == 0;
   u8g2.clearBuffer();
-  u8g2.drawFrame(0, 0, 128, 64);
-  u8g2.drawFrame(1, 1, 126, 62);
-  if (blink) u8g2.drawFrame(3, 3, 122, 58);
+  // 外框一律内缩 2px。贴边画时右边那一列在实物屏上会被玻璃/外壳咬掉一截，
+  // 看着像"框超出屏幕了"。留 2px 白边，就算控制器有 2px 列偏移也还在可视区内。
+  u8g2.drawFrame(2, 2, 124, 60);
+  u8g2.drawFrame(3, 3, 122, 58);
+  if (blink) u8g2.drawFrame(5, 5, 118, 54);
 
   char l1[96], l2[96];
   const char *a = m1;
@@ -517,10 +519,10 @@ bool Ui::msgOverlay() {
     b = l2;
   }
   const bool two = (b && b[0]);
-  // 14/30/46：每行 15px，46+15=61 落在外框(62)之内。
-  txtC(two ? 14 : 22, a);
-  if (two) txtC(30, b);
-  txtC(46, "按一下关闭");
+  // 13/29/45：每行 15px，45+15=60，落在外框下沿(61)之内且不压线。
+  txtC(two ? 13 : 21, a);
+  if (two) txtC(29, b);
+  txtC(45, "按一下关闭");
   u8g2.sendBuffer();
   return true;
 }
@@ -572,10 +574,10 @@ void Ui::main(int screen, int cellScreens, const UiCtx &ctx) {
   if (ctx.hint == 1) {
     // 数据刚到手时盖一屏，把"能按什么"直接写在屏上，
     // 省得用户拿着板子在车边猜按钮干什么用的。
-    txtC(18, "数据已就绪");
-    txtC(33, "轻按 = 换页");
-    txtC(48, "长按3秒 = 确定");
-    u8g2.drawFrame(0, 0, 128, 64);
+    txtC(15, "数据已就绪");
+    txtC(30, "轻按 = 换页");
+    txtC(45, "长按3秒 = 确定");
+    u8g2.drawFrame(2, 2, 124, 60);
     u8g2.sendBuffer();
     return;
   }
