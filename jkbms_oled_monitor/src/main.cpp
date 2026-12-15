@@ -555,7 +555,7 @@ static void pollUartCmd() {
             break;
           case 'P':
             jkLogLine("[CMD] P ok 截屏导出显存");
-            Ui::dumpScreen();
+            Ui::dumpScreenStart();
             break;
           case '?':
             jkLogf("[CMD] ? ok st=%d rssi=%d 帧=%lu 坏帧=%lu 丢=%lu\n", (int)st,
@@ -633,6 +633,7 @@ void setup() {
 }
 
 void loop() {
+  uint32_t tLoop = millis();
   esp_task_wdt_reset();  // 每圈喂狗：真卡住不喂，15 秒后自动重启
   pollButton();
   pollUartCmd();          // 串口桥下行命令（R/S/D/X/?）
@@ -700,5 +701,15 @@ void loop() {
   if (millis() - lastRender >= UI_REFRESH_MS) {
     lastRender = millis();
     render();
+  }
+
+  // 截屏：每圈只发一片，发完就返回。间隔靠主循环本身——比原来在函数里 delay
+  // 更像"慢速流水"，桥有时间把上一片发到 MQTT，主循环也一直在喂狗。
+  Ui::dumpPoll();
+
+  // 谁把主循环拖慢了就点名：超过 2 秒记一笔，看门狗是 5 秒，留出足够的提前量。
+  uint32_t dtLoop = millis() - tLoop;
+  if (dtLoop > 2000) {
+    jkLogf("[PERF] 本轮 loop 耗时 %lums\n", (unsigned long)dtLoop);
   }
 }

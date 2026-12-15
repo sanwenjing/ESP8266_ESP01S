@@ -2,6 +2,8 @@
 
 #include <stdarg.h>
 
+#include <esp_task_wdt.h>
+
 #include "config.h"
 
 static uint32_t s_dropBytes = 0;
@@ -24,8 +26,11 @@ uint32_t jkLogDropped() { return s_dropBytes; }
 
 // 往 UART0 写，最多等 UART_BRIDGE_WAIT_MS 腾出空间；
 // 等不到就丢弃并计数——宁可按行丢，也不能把主循环卡住（会喂不上狗）。
+// 桥掉线时每行都要等满这个时长，一行行攒下来同样能把 5 秒的看门狗熬爆，
+// 所以等待期间自己喂一次狗——这是我们唯一敢在这种循环里做的事。
 static void writeUart0(const uint8_t *data, size_t len) {
   uint32_t t0 = millis();
+  uint32_t lastFeed = t0;
   while (len > 0) {
     int room = Serial0.availableForWrite();
     if (room > 0) {
@@ -38,6 +43,10 @@ static void writeUart0(const uint8_t *data, size_t len) {
     if (millis() - t0 >= UART_BRIDGE_WAIT_MS) {
       s_dropBytes += (uint32_t)len;
       return;
+    }
+    if (millis() - lastFeed >= 1000) {
+      esp_task_wdt_reset();
+      lastFeed = millis();
     }
     delay(1);
   }

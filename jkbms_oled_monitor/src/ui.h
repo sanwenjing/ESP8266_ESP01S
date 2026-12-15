@@ -34,6 +34,10 @@ void retry(const char *mac, int attempt, int inSec, bool weak);
 void message(const char *l1, const char *l2);
 void resetDialog(bool confirm);   // 重置确认框，任何页面都能盖在上面
 bool msgOverlay();                // 远程喊话覆盖层：有内容就画并返回 true
-void dumpScreen();                // 把当前显存打成 hex 输出，供电脑端还原成图片
+// 截屏分两步：Start 只抓一帧存起来并打印长度，之后由主循环每轮调 Poll 发一片。
+// 原来是一个函数里连着发完 9 片、中间 delay，实测在实物屏上要跑二十多秒，
+// 主循环二十多秒不返回，看门狗（5 秒）直接把板子复位——截屏反而成了最会触发重启的操作。
+void dumpScreenStart();
+void dumpPoll();
 void main(int screen, int cellScreens, const UiCtx &ctx);
 }  // namespace Ui

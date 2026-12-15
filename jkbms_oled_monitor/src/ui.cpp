@@ -562,38 +562,54 @@ bool g_dumping = false;
 // 截屏：显存 1024 字节 → base64（1368 字符）→ 按 168 字符一行分 8 行发出。
 // 之前是 hex 每行 64 字节、共 16 行、无间隔，实测走串口桥时 3 次只收到 2 行，
 // 全被丢光——桥扛不住这种突发。现在换 base64（字符数少 33%）并加 80ms 行间隔。
-void Ui::dumpScreen() {
+// 截屏改成两段式：Start 抓一帧存成 base64 就返回，Poll 每次只发一片。
+//
+// 原来是一个函数里连着发 9 片、中间 delay，看着才一两秒，实测在实物屏上要跑
+// 二十多秒（每片之间隔着 2~4 秒）——主循环二十多秒不返回，5 秒的看门狗直接把
+// 板子复位。结果就是"一截屏就重启"，而且重启前的半张图还缺块，看起来像桥丢数据，
+// 查了很久才发现是复位。现在每轮主循环发一片，天然喂狗，屏幕最多卡两秒。
+static char s_b64[1500];
+static size_t s_b64Len = 0;
+static size_t s_b64Pos = 0;
+static uint32_t s_nextAt = 0;
+
+void Ui::dumpScreenStart() {
   const uint8_t *b = u8g2.getBufferPtr();
-  static char b64[1500];
-  g_dumping = true;   // 从这一刻起冻结画面，别让 render 改 buffer
   size_t olen = 0;
-  int rc = mbedtls_base64_encode((unsigned char *)b64, sizeof(b64), &olen, b, 1024);
-  if (rc != 0) {
+  s_b64Len = 0;
+  s_b64Pos = 0;
+  s_nextAt = 0;
+  g_dumping = true;   // 抓帧之后画面冻住，保证 9 片来自同一帧
+  int rc = mbedtls_base64_encode((unsigned char *)s_b64, sizeof(s_b64), &olen, b, 1024);
+  if (rc != 0 || olen == 0) {
     g_dumping = false;
     jkLogLine("[SCR]ERR");
     return;
   }
+  s_b64Len = olen;
   jkLogf("[SCR]LEN %u\n", (unsigned)olen);
+}
+
+void Ui::dumpPoll() {
+  if (!g_dumping || s_b64Len == 0) return;
+  // 片间间隔必须自己控：主循环一圈只要几毫秒，不控的话 9 片会在 50ms 内全灌进去，
+  // 桥的缓冲瞬间爆掉，一片都出不来（实测成功率掉到 3/10）。
+  if (millis() < s_nextAt) return;
   const int CHUNK = 168;   // 4 的倍数，不破坏 base64 分组
-  int sent = 0;
-  for (size_t i = 0; i < olen; i += CHUNK) {
-    int n = (int)((olen - i) < (size_t)CHUNK ? (olen - i) : (size_t)CHUNK);
-    char line[200];
-    int pre = snprintf(line, sizeof(line), "[SCR]%03u ", (unsigned)i);
-    memcpy(line + pre, b64 + i, n);
-    line[pre + n] = 0;
-    jkLogLine(line);
-    sent++;
-    // 实测：连续 8 片，桥只转发前 6 片，后面固定被丢——它的缓冲大约就 1KB。
-    // 所以每 4 片停一下让它排空，分两批送。
-    if (sent % 4 == 0) {
-      delay(500);
-    } else {
-      delay(80);
-    }
+  if (s_b64Pos >= s_b64Len) {
+    jkLogLine("[SCR]END");
+    g_dumping = false;
+    s_b64Len = 0;
+    return;
   }
-  jkLogLine("[SCR]END");
-  g_dumping = false;   // 解冻，恢复正常刷新
+  size_t n = (s_b64Len - s_b64Pos) < (size_t)CHUNK ? (s_b64Len - s_b64Pos) : (size_t)CHUNK;
+  char line[200];
+  int pre = snprintf(line, sizeof(line), "[SCR]%03u ", (unsigned)s_b64Pos);
+  memcpy(line + pre, s_b64 + s_b64Pos, n);
+  line[pre + n] = 0;
+  jkLogLine(line);
+  s_b64Pos += n;
+  s_nextAt = millis() + 260;
 }
 
 void Ui::main(int screen, int cellScreens, const UiCtx &ctx) {
