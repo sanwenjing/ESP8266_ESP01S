@@ -257,6 +257,7 @@ void Ui::message(const char *l1, const char *l2) {
 // 由 main.cpp 提供：最近是否收到过桥下发的网络心跳（#NET）。
 // 用来在屏上直接告诉用户"现在这套链路通不通、能不能开始测"。
 extern bool netLinkOk();
+extern bool netEverSeen();
 
 static void drawStatusBar(bool connected, int rssi, bool stale) {
   char b[16];
@@ -268,7 +269,8 @@ static void drawStatusBar(bool connected, int rssi, bool stale) {
   } else {
     txt(0, BAR, "未连接");
   }
-  txtR(126, BAR, net ? "网OK" : "网断");
+  // 三态：网OK=在收心跳；网断=收过但超时了；网?=开机后一条都没收到（脚本没起）
+  txtR(126, BAR, net ? "网OK" : (netEverSeen() ? "网断" : "网?"));
   u8g2.drawHLine(0, 15, 128);
 }
 
@@ -334,21 +336,22 @@ static void screenTemps(const BmsData &d) {
   txtC(BAR, "温度与开关");
   u8g2.drawHLine(0, 15, 128);
 
-  snprintf(b, sizeof(b), "T1 %.1f T2 %.1f", d.t1, d.t2);
-  txt(0, L1, b);
-
-  snprintf(b, sizeof(b), "MOS %.1fC", d.tMos);
-  txt(0, L2, b);
+  // 只留一路温度（off 164，与 APP 一致）。另外两路偏移没定位，
+  // 显示的是 25.5/35.4 这种假数，宁可撤掉也不给人错信息。
+  txt(0, L1, "温度");
+  snprintf(b, sizeof(b), "%.1fC", d.t1);
+  txtB(34, L1, b);
   snprintf(b, sizeof(b), "均衡%+.3fA", d.balCurrentA);
-  txtR(126, L2, b);
+  txtR(126, L1, b);
 
-  txt(0, L3, "压差");
+  txt(0, L2, "压差");
   snprintf(b, sizeof(b), "%umV", (unsigned)d.deltaMv);
-  txt(34, L3, b);
-  txt(58, L3, "充");
-  txt(74, L3, d.mosCharge ? "开" : "关");
-  txt(92, L3, "放");
-  txt(108, L3, d.mosDischarge ? "开" : "关");
+  txtB(34, L2, b);
+
+  txt(0, L3, "充");
+  txt(20, L3, d.mosCharge ? "开" : "关");
+  txt(64, L3, "放");
+  txt(84, L3, d.mosDischarge ? "开" : "关");
 }
 
 static void screenInfo(const BmsDeviceInfo &info, const BmsData &d, const UiCtx &ctx, bool stale) {

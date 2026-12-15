@@ -412,7 +412,12 @@ static uint32_t s_uartRawDbg = 0;
 static volatile uint32_t s_netLastMs = 0;
 static volatile bool s_netEver = false;
 
-bool netLinkOk() { return s_netEver && (millis() - s_netLastMs < 20000UL); }
+// 45 秒：心跳本来 5 秒一条，留 8 次余量。原来写 20 秒太紧，
+// 电脑端脚本一卡顿或桥重连一次就翻"网断"，人还没下楼就先被吓一跳。
+bool netLinkOk() { return s_netEver && (millis() - s_netLastMs < 45000UL); }
+// 开机到现在一次心跳都没收到过（多半是电脑端脚本没起），
+// 这和"收到过但断了"是两回事，屏上要分开显示，否则误导。
+bool netEverSeen() { return s_netEver; }
 
 // 远程喊话：电脑端往 cmd 发 "#OK" / "#WAIT" 之类，屏上直接盖一屏字。
 // 人站在车边看不到聊天窗口，只能靠这块屏跟我联络，所以这个通道必须能反向说话。
