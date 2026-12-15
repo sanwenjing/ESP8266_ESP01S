@@ -17,6 +17,12 @@ struct UiCtx {
   uint8_t hint = 0;
 };
 
+// 由 main.cpp 提供：电脑端通过 MQTT 发过来的"喊话"，屏上直接盖一屏显示。
+// 人站在车边看不到聊天窗口，这是他唯一能收到我消息的地方。
+extern const char *msgLine1();
+extern const char *msgLine2();
+extern uint32_t msgAgeMs();
+
 namespace Ui {
 void begin();
 void splash(const char *target);

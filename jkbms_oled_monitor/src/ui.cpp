@@ -443,6 +443,21 @@ void Ui::main(int screen, int cellScreens, const UiCtx &ctx) {
 
   u8g2.clearBuffer();
 
+  // 远程喊话优先级最高：盖住一切，边闪边显示，远处也能一眼看到。
+  const char *m1 = msgLine1();
+  if (m1 && m1[0]) {
+    const bool blink = ((msgAgeMs() / 500) % 2) == 0;
+    u8g2.drawFrame(0, 0, 128, 64);
+    u8g2.drawFrame(1, 1, 126, 62);
+    if (blink) u8g2.drawFrame(3, 3, 122, 58);
+    txtC(20, m1);
+    const char *m2 = msgLine2();
+    if (m2 && m2[0]) txtC(36, m2);
+    txtC(52, "按一下关闭");
+    u8g2.sendBuffer();
+    return;
+  }
+
   if (ctx.hint == 1) {
     // 数据刚到手时盖一屏，把"能按什么"直接写在屏上，
     // 省得用户拿着板子在车边猜按钮干什么用的。

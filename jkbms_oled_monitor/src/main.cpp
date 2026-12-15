@@ -148,8 +148,15 @@ static void applyResetConfirm() {
 
 // ---------------- 按键 ----------------
 static void render();
+static void clearMsg();
 
 static void onShortPress() {
+  // 屏上正盖着远程喊话：按一下就是关掉它，不翻页
+  if (msgLine1()[0]) {
+    clearMsg();
+    render();
+    return;
+  }
   jkLogf("[BTN] 轻按 st=%d dlg=%d confirm=%d\n", (int)st, (int)g_dlgOpen, (int)g_dlgConfirm);
   Logbuf::printf("短按 st%d dlg%d c%d", (int)st, (int)g_dlgOpen, (int)g_dlgConfirm);
   if (g_dlgOpen) {
@@ -407,6 +414,41 @@ static volatile bool s_netEver = false;
 
 bool netLinkOk() { return s_netEver && (millis() - s_netLastMs < 20000UL); }
 
+// 远程喊话：电脑端往 cmd 发 "#OK" / "#WAIT" 之类，屏上直接盖一屏字。
+// 人站在车边看不到聊天窗口，只能靠这块屏跟我联络，所以这个通道必须能反向说话。
+static char g_msg1[24] = {0};
+static char g_msg2[24] = {0};
+static uint32_t g_msgMs = 0;
+
+const char *msgLine1() { return g_msg1; }
+const char *msgLine2() { return g_msg2; }
+uint32_t msgAgeMs() { return g_msgMs ? (millis() - g_msgMs) : 0; }
+
+static void setMsg(const char *a, const char *b) {
+  strncpy(g_msg1, a, sizeof(g_msg1) - 1);
+  g_msg1[sizeof(g_msg1) - 1] = 0;
+  strncpy(g_msg2, b ? b : "", sizeof(g_msg2) - 1);
+  g_msg2[sizeof(g_msg2) - 1] = 0;
+  g_msgMs = millis();
+}
+
+static void clearMsg() {
+  g_msg1[0] = 0;
+  g_msg2[0] = 0;
+  g_msgMs = 0;
+}
+
+static void handleHashCmd(const char *p) {
+  if (!strncmp(p, "NET", 3)) return;              // 纯心跳，只刷网OK
+  if (!strncmp(p, "OK", 2)) { setMsg("测试完毕", "可以上来了"); return; }
+  if (!strncmp(p, "WAIT", 4)) { setMsg("正在抓数据", "请保持不动"); return; }
+  if (!strncmp(p, "GO", 2)) { setMsg("请拧转把", "保持 15 秒"); return; }
+  if (!strncmp(p, "STOP", 4)) { setMsg("可以松手", "等我看结果"); return; }
+  if (!strncmp(p, "CHECK", 5)) { setMsg("请检查板子", "是否断电"); return; }
+  if (!strncmp(p, "CLEAR", 5)) { clearMsg(); return; }
+  if (p[0] == ' ' && p[1]) { setMsg(p + 1, ""); return; }  // # 任意文字
+}
+
 static void pollUartCmd() {
   while (Serial0.available() > 0) {
     int c = Serial0.read();
@@ -420,9 +462,10 @@ static void pollUartCmd() {
     if (c == '\n' || c == '\r') {
       if (s_cmdLen > 0 && !s_cmdOverflow) {
         s_cmdBuf[s_cmdLen] = 0;
-        if (s_cmdBuf[0] == '#') {   // 网络心跳，只刷新标志，不打印（5 秒一条会刷屏）
+        if (s_cmdBuf[0] == '#') {   // 网络心跳 / 远程喊话，不打印（5 秒一条会刷屏）
           s_netLastMs = millis();
           s_netEver = true;
+          handleHashCmd(s_cmdBuf + 1);
           s_cmdLen = 0;
           s_cmdOverflow = false;
           continue;
