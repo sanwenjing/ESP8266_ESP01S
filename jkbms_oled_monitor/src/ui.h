@@ -12,9 +12,6 @@ struct UiCtx {
   bool dlgConfirm = false;
   uint32_t heldMs = 0;
   uint32_t holdTargetMs = 0;
-  // 引导提示：数据第一次就绪时盖一屏，直接告诉用户屏上能按什么。
-  // 0=不显示，1=数据已就绪
-  uint8_t hint = 0;
 };
 
 // 由 main.cpp 提供：电脑端通过 MQTT 发过来的"喊话"，屏上直接盖一屏显示。

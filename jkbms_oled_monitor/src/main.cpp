@@ -330,21 +330,6 @@ static void computeScreens() {
   if (g_screen >= total) g_screen = 0;
 }
 
-// 数据第一次到手时，在屏上留一屏操作说明（8 秒）。
-// 断开后清标志，下次重连会再提示一次。
-static bool s_hintShown = false;
-static uint32_t s_hintUntil = 0;
-
-static void updateHint() {
-  const bool fresh = JkBms::isConnected() && JkBms::lastFrameAgeMs() < 1500;
-  if (fresh && !s_hintShown) {
-    s_hintShown = true;
-    s_hintUntil = millis() + 8000;
-  } else if (!JkBms::isConnected() || JkBms::lastFrameAgeMs() > 10000) {
-    s_hintShown = false;
-  }
-}
-
 // 提示类消息自动退场的时刻（0 = 不自动消失）。喊话也走倒计时——按不到按钮时靠它兜底。
 static uint32_t s_msgHideAt = 0;
 
@@ -362,8 +347,6 @@ static void render() {
   ctx.dlgConfirm = g_dlgConfirm;
   ctx.heldMs = heldMs();
   ctx.holdTargetMs = holdTargetMs();
-  updateHint();
-  ctx.hint = (millis() < s_hintUntil) ? 1 : 0;
 
   // 提示类/喊话到点自己退场，别一直盖着屏幕。
   if (s_msgHideAt && (int32_t)(millis() - s_msgHideAt) >= 0) {
