@@ -1,6 +1,6 @@
 # uart_bridge — 串口 ↔ MQTT 透明桥（ESP-01S / ESP8266）
 
-> **状态**：`v0.3.3` 已烧录到新模块（COM47）并通过真机主链路验证：token 签发/拒绝/轮换/清除、远程改 WiFi 60 秒回滚、WiFi 书“连上才入书”、AP 配网、上行数据通路。见 `docs/验收记录.md` §6。
+> **状态**：`v0.3.4` 已烧录到新模块（COM47）并通过真机验证：心跳含当前 WiFi 的 `ip`/`ssid`、连上后日志 `[STA] connected`。之前 v0.3.x 主链路（token、回滚、WiFi 书、就近连接、scan）已验证，见 `docs/验收记录.md` §6。
 > 本文件写"要做什么、按什么规则做"；实现细节在 `src/`，验证进度在 `docs/验收记录.md`。
 
 ---
@@ -348,7 +348,7 @@ payload 用 `k=v` 以 `&` 连接，和配网页表单同一套写法。
 **消息约定**
 
 - **`stat` 只放在线状态**：LWT 挂 `offline`（retain、QoS1），连上后发 `online`（同样 retain）。订阅端读到的就是两个词之一，不用猜格式。
-- **心跳单独放 `hb`**（QoS0、retain=false）：JSON `{"up":..,"rssi":..,"heap":..,"tx":..,"rx":..,"drop":..,"ver":".."}`。retain 的 `online` 不会被心跳覆盖，语义干净。
+- **心跳单独放 `hb`**（QoS0、retain=false）：JSON `{"up":..,"rssi":..,"heap":..,"tx":..,"rx":..,"drop":..,"ip":"..","ssid":"..","ver":".."}`；`ip`/`ssid` 是**当前真连上的**网络（不是 `cfg.ssid`），SSID 做 JSON 转义；连上后 `log` 另有一条 `[STA] connected ssid=... ip=... rssi=...`（v0.3.4）。
 - MQTT 会话用 **cleanSession=true**（PubSubClient 默认），避免离线期间排队，重启后把旧命令重放一遍。
 - 下行 retain=false；payload **原样逐字节写入串口**，不补换行、不加处理。
 - 订阅端须容忍 QoS1 的**重复投递** —— 重复消息会原样落到主机，主机侧要能容忍。
@@ -403,7 +403,7 @@ uart_bridge/
   src/              按模块拆：config / bridge / webcfg / main
   include/
   docs/             接线图.svg、烧录与配网说明.md、验收记录.md、主机约定示例.md
-  firmware/         uart_bridge_v0.3.0.bin（ESP8266 只有一个镜像，写 0x0000）
+  firmware/         uart_bridge_v0.3.4.bin（ESP8266 只有一个镜像，写 0x0000）
   tools/            draw_wiring.py（重跑生成接线图）
   platformio.ini        板卡 esp01_1m，PubSubClient 锁 2.8.0
   platformio_local.ini  build_dir=C:/pio_build/uart_bridge，上传口，不入库
@@ -464,3 +464,4 @@ uart_bridge/
 | v0.3.2 | 2026-12-16 | `cfg` 新增只读诊断命令 `scan`：同步扫一次附近 WiFi 并按 RSSI 列前 8 个（已记住标 `*`，不回密码），`help/cfg` 同步 | 已烧录真机验证：`scan` → `[CFG] scan 12个: CMCC-d4Yz(-49)* huawei60(-50) …` |
 
 | v0.3.3 | 2026-12-16 | **修 bug**：v0.3.1 重构候选表时 `staBeginCand()` 漏了一层下标(`gCandSsid[gCandIx]` 而不是 `gCandSsid[gCand[gCandIx]]`)，导致排序后永远只试候选表第 0 项(`cfg.ssid`)；表现为当前 WiFi 掉了之后不会切到书里另一组、每轮白等 15 秒、20 轮后反复重启。修好后掉线 → 几秒内自动切到书里可用网络 | 已烧录真机验证：关掉 huawei60 热点 → 设备自动切到 CMCC-d4Yz(192.168.31.34)并重新 online |
+| v0.3.4 | 2026-12-16 | `hb` 心跳 JSON 新增 `ip`、`ssid`（当前实际连接的网络，非 `cfg.ssid`，SSID 做 JSON 转义）；MQTT 连上后 `log` 增一条 `[STA] connected ssid=... ip=... rssi=...`；`help/topic` 与 `help/cfg` 文案同步（顺手修正 `ssid/pass` 说明为“连上才入已记列表”） | 已烧录真机验证：`hb` 含 `"ip":"192.168.31.34","ssid":"CMCC-d4Yz","ver":"0.3.4"`，`log` 有 `[STA] connected ssid=CMCC-d4Yz ip=192.168.31.34 rssi=-54` |

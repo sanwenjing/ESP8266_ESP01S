@@ -3,7 +3,7 @@
 
 /* ==================== 版本与常量 ==================== */
 
-#define FW_VERSION      "0.3.3"
+#define FW_VERSION      "0.3.4"
 #define CFG_MAGIC       0xB71D
 #define CFG_VER         1
 #define EEPROM_TOTAL    4096        /* 扩到一个完整扇区：配置双槽 + WiFi 书双槽 */

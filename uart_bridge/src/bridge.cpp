@@ -190,7 +190,7 @@ static const char kHelpCfg[] PROGMEM =
 "[cfg] 写法 k=v&k=v，发 ? 查询当前值（查询不验 token）\n"
 "baud=9600            立即生效\n"
 "prefix/devid/host/port/user/mpass  存盘后重启\n"
-"ssid=xx&pass=yy      改 WiFi：加入已记列表并重启；60 秒连不上自动回滚\n"
+"ssid=xx&pass=yy      改 WiFi：存盘重启，连上后才入已记列表；60 秒连不上自动回滚\n"
 "token=xxx            开放态签发（之后写操作都要带 token=xxx）\n"
 "newtoken=yy&token=xx 私有态轮换（带旧 token，换上新 newtoken）\n"
 "tokenclear=1&token=xx 清 token（需带当前 token）回开放态\n"
@@ -200,7 +200,7 @@ static const char kHelpCfg[] PROGMEM =
 
 static const char kHelpTopic[] PROGMEM =
 "[topic] log← 日志与上行数据  cmd→ 串口下行  stat← online|offline(retain)\n"
-"hb← 每 60 秒一条 JSON   cfg→ 远程配置   help← 本帮助\n"
+"hb← 每 60 秒一条 JSON(含 ip/ssid 当前连的网)   cfg→ 远程配置   help← 本帮助\n"
 "prefix 限 [a-z0-9_-] 1-16；devid 同上 1-24，兼作 clientId 不可与别人重复\n"
 "改 prefix 后旧前缀的 retain 消息要在 Broker 手动清";
 
@@ -599,6 +599,11 @@ void bridgeOnConnected() {
   snprintf(s, sizeof(s), "[BRIDGE] key idle=%d", digitalRead(PIN_KEY));
   mqtt.publish(tLog, (const uint8_t*)s, strlen(s), false);
 
+  /* 连上网后第一条日志就带上当前 SSID 和 IP（不是 cfg.ssid，是真连上的那个） */
+  snprintf(s, sizeof(s), "[STA] connected ssid=%s ip=%s rssi=%d",
+           WiFi.SSID().c_str(), WiFi.localIP().toString().c_str(), (int)WiFi.RSSI());
+  mqtt.publish(tLog, (const uint8_t*)s, strlen(s), false);
+
   /* 每次连上都重发一遍帮助，retain 内容跟着固件版本走，不会过期 */
   publishAllHelp();
 }
@@ -625,14 +630,30 @@ void bridgeTick(uint32_t now) {
   }
 }
 
+/* JSON 字符串转义：引号、反斜杠、控制字符；其余字节（含 UTF-8 中文）原样保留。
+   超长截断（按字节，宁可少几个字也不破坏 JSON 结构）。 */
+static void jsonEsc(char* dst, size_t cap, const char* src) {
+  size_t o = 0;
+  for (const unsigned char* p = (const unsigned char*)src; *p && o + 7 < cap; p++) {
+    if (*p == '"' || *p == '\\') { dst[o++] = '\\'; dst[o++] = (char)*p; }
+    else if (*p < 0x20) { o += snprintf(dst + o, cap - o, "\\u%04x", (unsigned)*p); }
+    else dst[o++] = (char)*p;
+  }
+  dst[o] = 0;
+}
+
 void bridgeHeartbeat(uint32_t now) {
   if (!mqtt.connected()) return;
 
-  char s[160];
+  char ssid[100];
+  jsonEsc(ssid, sizeof(ssid), WiFi.SSID().c_str());
+  char s[288];
   snprintf(s, sizeof(s),
-           "{\"up\":%lu,\"rssi\":%d,\"heap\":%u,\"tx\":%lu,\"rx\":%lu,\"drop\":%lu,\"ver\":\"%s\"}",
+           "{\"up\":%lu,\"rssi\":%d,\"heap\":%u,\"tx\":%lu,\"rx\":%lu,\"drop\":%lu,"
+           "\"ip\":\"%s\",\"ssid\":\"%s\",\"ver\":\"%s\"}",
            (unsigned long)(now / 1000), (int)WiFi.RSSI(), (unsigned)ESP.getFreeHeap(),
-           (unsigned long)gTx, (unsigned long)gRx, (unsigned long)gDropMsg, FW_VERSION);
+           (unsigned long)gTx, (unsigned long)gRx, (unsigned long)gDropMsg,
+           WiFi.localIP().toString().c_str(), ssid, FW_VERSION);
   mqtt.publish(tHb, (const uint8_t*)s, strlen(s), false);
 }
 
