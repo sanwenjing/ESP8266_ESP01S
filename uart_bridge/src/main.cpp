@@ -26,7 +26,16 @@ static bool     gInAp      = false;
 static uint32_t gNextSta   = 0;     /* 下一次尝试连 STA */
 static uint32_t gNextProbe = 0;     /* AP 模式下后台试 STA */
 static uint32_t gLastHb    = 0;
-static uint16_t gStaFails  = 0;     /* 连续连不上 WiFi 的轮数 */
+static uint16_t gStaFails  = 0;     /* 连续失败轮数（一轮 = 扫描 → 试所有候选） */
+static uint32_t gBootAt    = 0;     /* 开机时刻，回滚计时用 */
+
+/* 连接状态机：扫描 → 在已记住的 WiFi 里挑 RSSI 最强 → 连；超时换下一组 */
+enum { ST_WAIT = 0, ST_SCANNING, ST_CONNECTING };
+static uint8_t  gStaState = ST_WAIT;
+static uint32_t gStaTimer = 0;
+static int8_t   gCand[WIFI_MAX];
+static uint8_t  gCandCnt  = 0;
+static uint8_t  gCandIx   = 0;
 
 /* 重置键状态机 */
 static bool     gArmed      = false;  /* 必须先见过高电平才武装 */
@@ -40,11 +49,18 @@ static void enterAp(uint32_t now);
 
 /* ==================== 动作 ==================== */
 
+static void staResetState(uint32_t now) {
+  gStaState = ST_WAIT;
+  gStaTimer = now;
+  gCandCnt  = 0;
+  gCandIx   = 0;
+}
+
 static void startSta(uint32_t now) {
   WiFi.mode(WIFI_STA);
-  WiFi.begin(cfg.ssid, cfg.pass);
   gNextSta = now + STA_RETRY_MS;
   gLastHb  = 0;
+  staResetState(now);
 }
 
 static void enterAp(uint32_t now) {
@@ -59,13 +75,12 @@ static void enterAp(uint32_t now) {
 static void leaveAp() {
   webcfgStop();
   gInAp = false;
-  WiFi.begin(cfg.ssid, cfg.pass);
-  gNextSta = millis() + STA_RETRY_MS;
+  staResetState(millis());
   gLastHb  = 0;
 }
 
 static void doClearSecrets() {
-  cfgClearSecrets();                /* ssid / pass / mpass */
+  cfgClearSecrets();                /* ssid / pass / mpass + WiFi 书 + token */
   cfgSave();
   enterAp(millis());                /* 就地进 AP，不重启 */
 }
@@ -74,7 +89,132 @@ static void doFactoryReset() {
   cfgDefaults(cfg);
   cfgDeriveDevid();
   cfgSave();
+  nbClearWifi();
+  nbSave();
   enterAp(millis());
+}
+
+/* ==================== STA 就近连接 ==================== */
+/* 扫描（异步，不阻塞 loop）→ 在已记住的 WiFi 里按 RSSI 从强到弱排 → 逐个连，
+   单组 15 秒超时换下一组 → 一轮都失败就等 5 秒再扫。
+   远程改过 WiFi 时（nb.rbPending）加一条回滚：开机 60 秒还没连上 → 退回上一组。 */
+
+static void staBeginCand() {
+  WifiEntry* e = &nb.items[gCand[gCandIx]];
+  WiFi.disconnect();
+  WiFi.begin(e->ssid, e->pass);
+}
+
+/* 回滚：远程刚改的 WiFi 60 秒内没连上（包括连到书里别的旧网络、不是改后的那个）→
+   退回上一组并重启。同时把上一组写回 WiFi 书，防止「同一个 SSID 改密码改错」把旧密码覆盖掉。 */
+static void staDoRollback() {
+  memset(cfg.ssid, 0, sizeof(cfg.ssid));
+  strncpy(cfg.ssid, nb.prevSsid, sizeof(cfg.ssid) - 1);
+  memset(cfg.pass, 0, sizeof(cfg.pass));
+  strncpy(cfg.pass, nb.prevPass, sizeof(cfg.pass) - 1);
+  cfgSave();
+  nbUpsert(cfg.ssid, cfg.pass);
+  nb.rbPending = 0;
+  nbSave();
+  ESP.restart();
+}
+
+static void staTick(uint32_t now) {
+  if (WiFi.status() == WL_CONNECTED) {
+    gStaFails = 0;
+    if (nb.rbPending) {
+      if (WiFi.SSID() == String(cfg.ssid)) {
+        nb.rbPending = 0; nbSave();                     /* 新 WiFi 验证通过，撤掉回滚 */
+      } else if (nb.prevSsid[0] && now - gBootAt >= ROLLBACK_MS) {
+        staDoRollback();                                /* 连上的还是旧网络，新 WiFi 没验证通过 */
+      }
+    }
+    gStaState = ST_WAIT;
+    return;
+  }
+
+  if (nb.rbPending && nb.prevSsid[0] && now - gBootAt >= ROLLBACK_MS) staDoRollback();
+
+  switch (gStaState) {
+    case ST_WAIT:
+      if ((int32_t)(now - gStaTimer) >= 0) {
+        WiFi.scanDelete();
+        WiFi.scanNetworks(true, true);          /* 异步扫描 */
+        gStaState = ST_SCANNING;
+        gStaTimer = now + WIFI_SCAN_MS;
+      }
+      break;
+
+    case ST_SCANNING: {
+      int n = WiFi.scanComplete();
+      if (n == WIFI_SCAN_RUNNING) {
+        if ((int32_t)(now - gStaTimer) >= 0) {  /* 扫太久，当这轮失败 */
+          WiFi.scanDelete();
+          gStaState = ST_WAIT;
+          gStaTimer = now + WIFI_WAIT_MS;
+          if (++gStaFails >= WIFI_FAIL_RESTART) ESP.restart();
+        }
+        break;
+      }
+
+      /* 扫完了（n>=0）。对每一条已记住的 WiFi，找它在扫描结果里的最强 RSSI */
+      gCandCnt = 0;
+      if (n > 0) {
+        int32_t best[WIFI_MAX];
+        for (int i = 0; i < nb.cnt && i < WIFI_MAX; i++) best[i] = -1000;
+        for (int k = 0; k < n; k++) {
+          String s = WiFi.SSID(k);
+          int32_t r = WiFi.RSSI(k);
+          for (int i = 0; i < nb.cnt && i < WIFI_MAX; i++)
+            if (s == String(nb.items[i].ssid) && r > best[i]) best[i] = r;
+        }
+        for (int i = 0; i < nb.cnt && i < WIFI_MAX; i++)
+          if (best[i] > -1000) gCand[gCandCnt++] = (int8_t)i;
+        /* 按信号从强到弱（插入排序，最多 8 条） */
+        for (int i = 1; i < gCandCnt; i++) {
+          int8_t c = gCand[i];
+          int32_t b = best[c];
+          int j = i - 1;
+          while (j >= 0 && best[gCand[j]] < b) { gCand[j + 1] = gCand[j]; j--; }
+          gCand[j + 1] = c;
+        }
+      }
+      WiFi.scanDelete();
+
+      if (DBG_SERIAL) {
+        Serial.print(F("[STA] scan n=")); Serial.print(n);
+        Serial.print(F(" book=")); Serial.print((int)nb.cnt);
+        Serial.print(F(" cand=")); Serial.print((int)gCandCnt);
+        Serial.print(F(" ssid=")); Serial.println(cfg.ssid);
+      }
+
+      if (gCandCnt == 0) {
+        gStaState = ST_WAIT;
+        gStaTimer = now + WIFI_WAIT_MS;
+        if (++gStaFails >= WIFI_FAIL_RESTART) ESP.restart();
+        break;
+      }
+      gCandIx = 0;
+      staBeginCand();
+      gStaState = ST_CONNECTING;
+      gStaTimer = now + WIFI_TRY_MS;
+      break;
+    }
+
+    case ST_CONNECTING:
+      if ((int32_t)(now - gStaTimer) >= 0) {
+        if ((uint8_t)(gCandIx + 1) < gCandCnt) {  /* 换下一组 */
+          gCandIx++;
+          staBeginCand();
+          gStaTimer = now + WIFI_TRY_MS;
+        } else {                                   /* 一轮结束 */
+          gStaState = ST_WAIT;
+          gStaTimer = now + WIFI_WAIT_MS;
+          if (++gStaFails >= WIFI_FAIL_RESTART) ESP.restart();
+        }
+      }
+      break;
+  }
 }
 
 /* ==================== 重置键 ==================== */
@@ -159,6 +299,7 @@ void setup() {
   }
 
   cfgLoad();                                            /* 读配置，波特率在里面 */
+  nbLoad();                                             /* 读 WiFi 书（旧配置在此迁入） */
 
   Serial.begin(cfg.baud, SERIAL_8N1);                   /* 切到配置的波特率 */
   cfgEchoAll("boot 从 Flash 读到的配置");
@@ -181,6 +322,7 @@ void setup() {
   bridgeInit();
 
   uint32_t now = millis();
+  gBootAt = now;
   if (cfgWifiEmpty()) enterAp(now);                     /* 无 WiFi 凭据 → AP */
   else                startSta(now);
 
@@ -228,6 +370,8 @@ void loop() {
     return;
   }
 
+  staTick(now);               /* 连上也跑：收尾回滚标记 / 到点回滚；没连上：扫描、逐组试 */
+
   if (WiFi.status() == WL_CONNECTED) {
     gStaFails = 0;
     bridgeTick(now);          /* MQTT 重连 + loop */
@@ -240,13 +384,6 @@ void loop() {
     }
   } else {
     bridgePump(now);
-    if ((int32_t)(now - gNextSta) >= 0) {               /* 5 秒一轮，无限重试，永不进 AP */
-      gNextSta = now + STA_RETRY_MS;
-      if (++gStaFails >= WIFI_FAIL_RESTART) {           /* 连不上太久 → 重启再来一轮 */
-        ESP.restart();
-      }
-      WiFi.begin(cfg.ssid, cfg.pass);
-    }
   }
 
   delay(1);

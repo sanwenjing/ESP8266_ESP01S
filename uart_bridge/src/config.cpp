@@ -199,6 +199,7 @@ static bool validToken(const char* s, size_t maxLen) {
 
 bool cfgValidPrefix(const char* s) { return validToken(s, 16); }
 bool cfgValidDevid(const char* s)  { return validToken(s, 24); }
+bool cfgValidToken(const char* s)  { return validToken(s, 32); }
 
 bool cfgValidBaud(uint32_t b) {
   switch (b) {
@@ -208,12 +209,143 @@ bool cfgValidBaud(uint32_t b) {
   }
 }
 
+/* ==================== WiFi 书（多组 WiFi + token） ==================== */
+/* 布局：EEPROM 前 1024 字节留给 Config 双槽，从 1024 起是 NetBook 双槽。
+   结构 ~930 字节，两块局部变量放栈上太多，这里用 static 缓冲。 */
+
+NetBook nb;
+
+static const uint32_t NB_BASE = 1024;
+struct NbSlot {
+  NetBook  b;
+  uint32_t crc;
+};
+#define NB_SLOT_SIZE ((int)sizeof(NbSlot))
+
+static bool nbPhysRead(int idx, NbSlot& out) {
+  if (sizeof(NbSlot) % 4) return false;
+  static uint32_t words[sizeof(NbSlot) / 4];
+  if (!ESP.flashRead(NB_BASE + idx * NB_SLOT_SIZE, words, sizeof(words))) return false;
+  memcpy(&out, words, sizeof(NbSlot));
+  return true;
+}
+
+static bool nbReadSlot(int idx, NetBook& out) {
+  static NbSlot s;
+  EEPROM.get(NB_BASE + idx * NB_SLOT_SIZE, s);
+  if (s.b.magic != NB_MAGIC || s.b.ver != NB_VER) return false;
+  uint32_t crc = crc32Of((const uint8_t*)&s.b, sizeof(NetBook));
+  if (crc != s.crc) return false;
+  out = s.b;
+  return true;
+}
+
+static bool nbWriteSlot(int idx, const NetBook& in) {
+  static NbSlot s;
+  static NbSlot v;
+  static NbSlot p;
+  memset(&s, 0, sizeof(s));
+  s.b   = in;
+  s.crc = crc32Of((const uint8_t*)&s.b, sizeof(NetBook));
+  EEPROM.put(NB_BASE + idx * NB_SLOT_SIZE, s);
+  if (!EEPROM.commit()) return false;
+  EEPROM.get(NB_BASE + idx * NB_SLOT_SIZE, v);
+  bool ramOk = (v.crc == s.crc) && (memcmp(&v.b, &s.b, sizeof(NetBook)) == 0);
+  bool physOk = nbPhysRead(idx, p) &&
+                (p.crc == s.crc) && (memcmp(&p.b, &s.b, sizeof(NetBook)) == 0);
+  if (DBG_CFG) {
+    Serial.print(F("[CFG] nbWriteSlot idx=")); Serial.print(idx);
+    Serial.print(F(" ram=")); Serial.print(ramOk ? 1 : 0);
+    Serial.print(F(" phys=")); Serial.print(physOk ? 1 : 0);
+    Serial.print(F(" seq=")); Serial.println((unsigned long)p.b.seq);
+  }
+  return physOk;
+}
+
+void nbLoad() {
+  static NetBook a, b;
+  bool oka = nbReadSlot(0, a);
+  bool okb = nbReadSlot(1, b);
+
+  if (oka && okb)      nb = (a.seq >= b.seq) ? a : b;
+  else if (oka)        nb = a;
+  else if (okb)        nb = b;
+  else {
+    memset(&nb, 0, sizeof(nb));
+    nb.magic = NB_MAGIC;
+    nb.ver   = NB_VER;
+    nb.seq   = 1;
+    nbWriteSlot(0, nb);
+  }
+
+  /* 截断，防脏数据越界 */
+  nb.token[sizeof(nb.token) - 1]       = 0;
+  nb.prevSsid[sizeof(nb.prevSsid) - 1] = 0;
+  nb.prevPass[sizeof(nb.prevPass) - 1] = 0;
+  if (nb.cnt > WIFI_MAX) nb.cnt = WIFI_MAX;
+  for (int i = 0; i < nb.cnt; i++) {
+    nb.items[i].ssid[sizeof(nb.items[i].ssid) - 1] = 0;
+    nb.items[i].pass[sizeof(nb.items[i].pass) - 1] = 0;
+  }
+
+  /* 从 v0.2.x 迁移：当时只有一组 cfg.ssid/cfg.pass，书是空的 */
+  if (nb.cnt == 0 && cfg.ssid[0] && cfg.pass[0]) {
+    nbUpsert(cfg.ssid, cfg.pass);
+    nbSave();
+  }
+}
+
+bool nbSave() {
+  static NetBook a, b;
+  bool oka = nbReadSlot(0, a);
+  bool okb = nbReadSlot(1, b);
+  int target = 0;
+  if (oka && okb)    target = (a.seq >= b.seq) ? 1 : 0;
+  else if (oka)      target = 1;
+  else if (okb)      target = 0;
+
+  nb.seq++;
+  if (nbWriteSlot(target, nb)) return true;
+  return nbWriteSlot(target == 0 ? 1 : 0, nb);
+}
+
+int nbFind(const char* ssid) {
+  if (!ssid) return -1;
+  for (int i = 0; i < nb.cnt; i++)
+    if (strcmp(nb.items[i].ssid, ssid) == 0) return i;
+  return -1;
+}
+
+bool nbUpsert(const char* ssid, const char* pass) {
+  if (!ssid || !ssid[0]) return false;
+  int i = nbFind(ssid);
+  if (i < 0) {
+    if (nb.cnt >= WIFI_MAX) return false;
+    i = nb.cnt++;
+    memset(nb.items[i].ssid, 0, sizeof(nb.items[i].ssid));
+    strncpy(nb.items[i].ssid, ssid, sizeof(nb.items[i].ssid) - 1);
+  }
+  memset(nb.items[i].pass, 0, sizeof(nb.items[i].pass));
+  strncpy(nb.items[i].pass, pass ? pass : "", sizeof(nb.items[i].pass) - 1);
+  return true;
+}
+
+void nbClearWifi() {
+  nb.cnt = 0;
+  nb.rbPending = 0;
+  memset(nb.token, 0, sizeof(nb.token));
+  memset(nb.prevSsid, 0, sizeof(nb.prevSsid));
+  memset(nb.prevPass, 0, sizeof(nb.prevPass));
+}
+
 /* ==================== 业务判断 ==================== */
 
 void cfgClearSecrets() {
   memset(cfg.ssid,  0, sizeof(cfg.ssid));
   memset(cfg.pass,  0, sizeof(cfg.pass));
   memset(cfg.mpass, 0, sizeof(cfg.mpass));
+  nbClearWifi();          /* 全部已记住的 WiFi + token + 回滚信息一起清 */
+  nbSave();
 }
 
 bool cfgWifiEmpty() { return cfg.ssid[0] == 0 || cfg.pass[0] == 0; }

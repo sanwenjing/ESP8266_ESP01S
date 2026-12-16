@@ -3,15 +3,14 @@
 
 /* ==================== 版本与常量 ==================== */
 
-#define FW_VERSION      "0.2.4"
+#define FW_VERSION      "0.3.0"
 #define CFG_MAGIC       0xB71D
 #define CFG_VER         1
-#define EEPROM_TOTAL    1024
+#define EEPROM_TOTAL    4096        /* 扩到一个完整扇区：配置双槽 + WiFi 书双槽 */
 
-/* 远程配置口 <prefix>/<devid>/cfg 的可选 token。
-   留空 = 不校验（内网可用）；填了就要求 payload 里带 token=xxx。
-   Broker 暴露在公网时建议填。 */
-#define CFG_TOKEN       ""
+/* 远程配置口 <prefix>/<devid>/cfg 的 token 软锁：
+   存在 nb.token 里，空 = 开放态（谁都能写，调试用）；非空 = 私有态（写操作必须带 token=）。
+   用法见 README §6.1。 */
 
 /* 出厂默认，Broker 只留占位，实际值由配网页填 */
 #define DEF_HOST        "192.168.1.10"
@@ -43,8 +42,17 @@
 /* 连续失败多少次就重启。看门狗只管"卡死"，管不了"活着但不干活"——
    WiFi 假连接、Broker 连不上、TCP 半开都属于后者，靠这里兜底。
    重启不清配置，只清运行期连接状态，等于把重试重新开一轮。 */
-#define WIFI_FAIL_RESTART  20   /* 20 × 5s  ≈ 100 秒连不上 WiFi */
+#define WIFI_FAIL_RESTART  20   /* 20 轮扫描试连都失败 → 重启 */
 #define MQTT_FAIL_RESTART  12   /* 按退避算 ≈ 4 分钟连不上 Broker */
+
+/* 多组 WiFi + token（v0.3.0 起） */
+#define WIFI_MAX        8       /* 最多记住几组 WiFi */
+#define WIFI_TRY_MS     15000   /* 单组连接超时，超时换下一组 */
+#define WIFI_WAIT_MS    5000    /* 一轮失败后等多久再扫 */
+#define WIFI_SCAN_MS    10000   /* 异步扫描最多等多久 */
+#define ROLLBACK_MS     60000   /* 远程改 WiFi 后，多久连不上就回滚上一组 */
+#define NB_MAGIC        0xB71E
+#define NB_VER          1
 
 /* ==================== 配置结构 ==================== */
 
@@ -66,12 +74,44 @@ struct Config {
 
 extern Config cfg;
 
+/* ---------- WiFi 书：记住多组 WiFi，外加一把 token 软锁 ----------
+   单独一个结构、单独双槽，不动 Config（CFG_VER 还是 1，旧配置原样兼容）。
+   首次加载时若书是空的、而 Config 里有 ssid/pass，自动迁进来。 */
+
+struct WifiEntry {
+  char ssid[33];
+  char pass[65];            /* 允许存；查询回执/网页都不回显明文 */
+};
+
+struct NetBook {
+  uint16_t magic;
+  uint8_t  ver;
+  uint8_t  rsv;
+  uint32_t seq;
+  uint8_t  cnt;             /* 有效条目数 0..WIFI_MAX */
+  uint8_t  rbPending;       /* 1 = 远程刚改过 WiFi，还没验证连得上 */
+  uint8_t  rsv2[2];
+  char     token[33];       /* 空 = 开放态；非空 = 私有态，写操作必须带 token= */
+  char     prevSsid[33];    /* 回滚用：改之前的 WiFi */
+  char     prevPass[65];
+  WifiEntry items[WIFI_MAX];
+};
+
+extern NetBook nb;
+
 void   cfgLoad();                 /* 读双槽，取较新有效者，必要时派生 devid */
 bool   cfgSave();                 /* 写较旧槽 + 读回校验 */
 void   cfgDefaults(Config& c);    /* 出厂默认（devid 由 MAC 派生） */
 void   cfgDeriveDevid();          /* devid 为空时用完整 MAC 12 位小写填充 */
-void   cfgClearSecrets();         /* 只清 ssid/pass/mpass */
+void   cfgClearSecrets();         /* 只清 ssid/pass/mpass + WiFi 书 + token */
 bool   cfgWifiEmpty();            /* ssid 或 pass 为空 → 需要进 AP */
 bool   cfgValidPrefix(const char* s);
 bool   cfgValidDevid(const char* s);
 bool   cfgValidBaud(uint32_t b);
+bool   cfgValidToken(const char* s);   /* token：1-32 位 [a-z0-9_-] */
+
+void   nbLoad();                  /* 读 WiFi 书双槽（在 cfgLoad 之后调） */
+bool   nbSave();                  /* 写 WiFi 书双槽 */
+int    nbFind(const char* ssid);  /* 找下标，-1 = 没有 */
+bool   nbUpsert(const char* ssid, const char* pass);   /* 有则改密码，无则追加 */
+void   nbClearWifi();             /* 清全部 WiFi 记录 + token + 回滚信息 */

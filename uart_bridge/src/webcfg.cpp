@@ -166,6 +166,7 @@ static String scanHint() {
     o += F(" (");
     o += g_scan[i].rssi;
     o += F("dBm)");
+    if (nbFind(g_scan[i].ssid.c_str()) >= 0) o += F(" <b>已记住</b>");
   }
   return o;
 }
@@ -188,6 +189,11 @@ static String pageIndex() {
          ".b1{background:#2b7de9;margin-top:22px}.b2{background:#8a8f99;margin-top:10px}"
          ".b3{background:#d9534f;margin-top:10px}"
          ".hint{font-size:12px;color:#999;margin-top:16px;line-height:1.7}"
+         ".mem{display:flex;align-items:center;gap:6px;margin:6px 0;font-size:14px}"
+         ".mem span{flex:1;word-break:break-all}"
+         ".mem form{margin:0;display:inline}"
+         ".sm{width:auto;padding:6px 12px;font-size:13px;border-radius:6px;background:#2b7de9;color:#fff;border:0}"
+         ".sm.d{background:#d9534f}"
          "hr{border:0;border-top:1px solid #e2e4e8;margin:24px 0}</style></head><body>"
          "<h2>uart_bridge 配网</h2><div class='sub'>串口 ↔ MQTT 透明桥 · v");
   p += FW_VERSION;
@@ -198,7 +204,28 @@ static String pageIndex() {
   p += scanDatalist();
   p += F("<div class='hint'>");
   p += scanHint();
-  p += F("</div><label>WiFi 密码</label><input name='pass' type='password' placeholder='");
+  p += F("</div>");
+
+  /* 已记住的 WiFi：点"用"把名字填进上面输入框（密码留空就用记住的），点"删"移除 */
+  if (nb.cnt > 0) {
+    p += F("<div class='hint' style='margin-top:8px'>已记住的 WiFi（共 ");
+    p += (unsigned)nb.cnt;
+    p += F(" 组，密码不外显；点「用」填进上面，密码留空即可）：</div>");
+    for (int i = 0; i < nb.cnt; i++) {
+      p += F("<div class='mem'><span>");
+      p += esc(nb.items[i].ssid);
+      p += F("</span><button type='button' class='sm' data-s='");
+      p += esc(nb.items[i].ssid);
+      p += F("' onclick=\"document.querySelector('[name=ssid]').value=this.dataset.s\">用</button>");
+      p += F("<form method='post' action='/wifidel' "
+             "onsubmit=\"return confirm('从已记住列表里删掉这个 WiFi？')\">"
+             "<input type='hidden' name='ssid' value='");
+      p += esc(nb.items[i].ssid);
+      p += F("'><button class='sm d' type='submit'>删</button></form></div>");
+    }
+  }
+
+  p += F("<label>WiFi 密码</label><input name='pass' type='password' placeholder='");
   p += (cfg.pass[0] ? F("已保存，留空不改") : F("必填"));
   p += F("' autocomplete='off'><label>Broker 地址</label><input name='host' value='");
   p += esc(cfg.host);
@@ -232,7 +259,7 @@ static String pageIndex() {
          "onsubmit=\"return confirm('恢复出厂？全部配置回默认')\">"
          "<button class='b3' type='submit'>恢复出厂</button></form>"
          "<div class='hint'>不联网也能清：按住 GPIO2 上的重置键<br>"
-         "满 10 秒 = 清 WiFi（SSID/密码）与 Broker 密码<br>"
+         "满 10 秒 = 清 WiFi（全部已记住的）、Broker 密码和 token<br>"
          "满 30 秒 = 恢复出厂<br>"
          "上电时不要按键 —— 按住上电会进不了启动。</div>"
          "</body></html>");
@@ -302,8 +329,15 @@ static void handleSave() {
     return;
   }
 
+  /* 密码留空：如果这个 ssid 在已记住列表里，就用记住的密码（从列表里点"用"的场景） */
+  String passUsed = pass;
+  if (passUsed.length() == 0) {
+    int ix = nbFind(ssid.c_str());
+    if (ix >= 0) passUsed = String(nb.items[ix].pass);
+  }
+
   setStr(t.ssid, sizeof(t.ssid), ssid);
-  if (pass.length())  setStr(t.pass,  sizeof(t.pass),  pass);    /* 留空 = 不改 */
+  if (passUsed.length()) setStr(t.pass, sizeof(t.pass), passUsed);    /* 留空 = 不改 */
   if (host.length())  setStr(t.host,  sizeof(t.host),  host);
   if (user.length())  setStr(t.user,  sizeof(t.user),  user);
   if (mpass.length()) setStr(t.mpass, sizeof(t.mpass), mpass);
@@ -318,10 +352,10 @@ static void handleSave() {
              pageErr(F("WiFi 密码为空：空密码会被判成未配置，设备会一直开热点。不支持无密码网络。")));
     return;
   }
-  if (pass.length() && pass.length() < 8) {
-    echoLine(String(F("!!! 拒绝：WiFi 密码太短，长度 ")) + pass.length());
+  if (passUsed.length() && passUsed.length() < 8) {
+    echoLine(String(F("!!! 拒绝：WiFi 密码太短，长度 ")) + passUsed.length());
     srv.send(400, "text/html; charset=utf-8",
-             pageErr(String(F("WiFi 密码只有 ")) + pass.length() +
+             pageErr(String(F("WiFi 密码只有 ")) + passUsed.length() +
                      F(" 位：WPA2 要求 8-63 位，多半是打错了或漏了字符。")));
     return;
   }
@@ -329,6 +363,7 @@ static void handleSave() {
   cfg = t;
   cfgEchoAll("即将写入 Flash 的配置");
   bool ok = cfgSave();
+  if (ok) { nbUpsert(cfg.ssid, cfg.pass); nbSave(); }   /* 加进 WiFi 书，下次就近能连 */
   echoLine(ok ? F(">>> 写盘成功，重启中") : F(">>> 写盘失败！"));
 
   srv.send(200, "text/html; charset=utf-8",
@@ -358,12 +393,39 @@ static void handleFactory() {
   cfgDefaults(cfg);
   cfgDeriveDevid();
   cfgSave();
+  nbClearWifi();          /* 已记住的 WiFi 和 token 一起清 */
+  nbSave();
   cfgEchoAll("出厂后的配置");
   srv.send(200, "text/html; charset=utf-8",
            pageDone("已恢复出厂", "全部配置回默认，设备重启后开热点。"));
   Serial.flush();
   delay(500);
   ESP.restart();
+}
+
+/* 从已记住列表里删掉一组（当前正在用的那组不让删） */
+static void handleWifiDelete() {
+  String ssid = srv.arg("ssid");
+  echoLine(String(F("POST /wifidel ssid=")) + ssid);
+  if (ssid.length() == 0) {
+    srv.send(400, "text/html; charset=utf-8", pageErr(F("缺少 ssid")));
+    return;
+  }
+  if (ssid == String(cfg.ssid)) {
+    srv.send(400, "text/html; charset=utf-8",
+             pageErr(F("这一组是当前正在用的，不能删。要换走，先在表单里改成别的 WiFi 保存。")));
+    return;
+  }
+  int ix = nbFind(ssid.c_str());
+  if (ix >= 0) {
+    for (int i = ix; i < nb.cnt - 1; i++) nb.items[i] = nb.items[i + 1];
+    nb.cnt--;
+    memset(&nb.items[nb.cnt], 0, sizeof(WifiEntry));
+    nbSave();
+    echoLine(String(F(">>> 已删除，现剩 ")) + (unsigned)nb.cnt + F(" 组"));
+  }
+  srv.sendHeader("Location", "http://192.168.4.1/", true);
+  srv.send(302, "text/plain", "");
 }
 
 static void handleNotFound() {
@@ -392,6 +454,7 @@ void webcfgStart() {
     srv.on("/save",    HTTP_POST, handleSave);
     srv.on("/clear",   HTTP_POST, handleClear);
     srv.on("/factory", HTTP_POST, handleFactory);
+    srv.on("/wifidel", HTTP_POST, handleWifiDelete);
     srv.onNotFound(handleNotFound);
     s_routesBound = true;
   }

@@ -187,9 +187,13 @@ static const char kHelpCmd[] PROGMEM =
 "上行超过 512 字节会截断，上行 20 条/秒限流";
 
 static const char kHelpCfg[] PROGMEM =
-"[cfg] 写法 k=v&k=v，发 ? 查询当前值\n"
-"baud=9600            立即生效：9600/19200/38400/57600/115200/230400\n"
+"[cfg] 写法 k=v&k=v，发 ? 查询当前值（查询不验 token）\n"
+"baud=9600            立即生效\n"
 "prefix/devid/host/port/user/mpass  存盘后重启\n"
+"ssid=xx&pass=yy      改 WiFi：加入已记列表并重启；60 秒连不上自动回滚\n"
+"token=xxx            开放态签发（之后写操作都要带 token=xxx）\n"
+"newtoken=yy&token=xx 私有态轮换（带旧 token，换上新 newtoken）\n"
+"tokenclear=1&token=xx 清 token（需带当前 token）回开放态\n"
 "save=0               只改本次，重启回原值\n"
 "非法值不生效，回执里写 xxx=非法";
 
@@ -206,8 +210,8 @@ static const char kHelpLimit[] PROGMEM =
 
 static const char kHelpReset[] PROGMEM =
 "[reset] 重置键接 GPIO2 与 GND\n"
-"按住满 10 秒：清 WiFi 名称/密码与 Broker 密码，其它配置保留，到点即生效\n"
-"按住到 30 秒：恢复出厂\n"
+"满 10 秒：清 WiFi、全部已记住的 WiFi、Broker 密码与 token，其它配置保留，到点即生效\n"
+"满 30 秒：恢复出厂\n"
 "配网热点 UARTBRIDGE-<chipid 后 4 位>，浏览器开 192.168.4.1\n"
 "上电时不要按住按键";
 
@@ -262,25 +266,83 @@ static String cfgSummary() {
   s += F(":");        s += String((unsigned)cfg.port);
   s += F(" user=");   s += (cfg.user[0] ? cfg.user : "(空)");
   s += F(" mpass=");  s += (cfg.mpass[0] ? "(已设)" : "(空)");   /* 不回明文 */
+  s += F(" token=");  s += (nb.token[0] ? "(已设)" : "(空)");    /* 不回明文 */
+  s += F(" wifi=");   s += String((unsigned)nb.cnt); s += F("组"); /* 不列 SSID */
   return s;
 }
 
 static void handleCfg(const char* body) {
-  static const char* kToken = CFG_TOKEN;
   String in = body;
   in.trim();
 
+  /* 查询不验 token：只读、不回密码/SSID（用户已确认） */
   if (in.length() == 0 || in == "?") { publishLog(cfgSummary()); return; }
 
-  if (kToken[0] && in.indexOf(String(F("token=")) + kToken) < 0) {
-    publishLog(F("[CFG] 拒绝：缺少或错误的 token"));
+  /* 第一遍：只取 token / newtoken / tokenclear，判断是不是"纯 token 命令"
+     token= 在私有态是当前令牌（用于校验）；newtoken= 是要换上的新令牌。 */
+  String tokGiven; bool tokPresent = false;
+  String newTok;   bool newTokPresent = false;
+  bool clearTok = false; bool hasWrite = false;
+  {
+    int start = 0;
+    while (start < (int)in.length()) {
+      int amp = in.indexOf('&', start);
+      if (amp < 0) amp = (int)in.length();
+      String kv = in.substring(start, amp);
+      start = amp + 1;
+      int eq = kv.indexOf('=');
+      if (eq <= 0) continue;
+      String k = kv.substring(0, eq); k.trim();
+      String v = kv.substring(eq + 1); v.trim();
+      if (k == "token")           { tokGiven = v; tokPresent = true; }
+      else if (k == "newtoken")   { newTok = v; newTokPresent = true; }
+      else if (k == "tokenclear") clearTok = (v == "1" || v == "true");
+      else if (k != "save")       hasWrite = true;
+    }
+  }
+
+  bool locked = (nb.token[0] != 0);
+  bool tokOk  = locked && tokPresent && tokGiven == String(nb.token);
+
+  /* 清除 token：要带当前 token；一条命令只干这一件事 */
+  if (clearTok) {
+    if (!locked) { publishLog(F("[CFG] token=本来就是空")); return; }
+    if (!tokOk)  { publishLog(F("[CFG] 拒绝：token 不对")); return; }
+    memset(nb.token, 0, sizeof(nb.token));
+    nbSave();
+    publishLog(F("[CFG] token=已清（回到开放态）"));
     return;
   }
 
+  /* 签发 / 轮换 token：单独一条命令（不混其它写键）
+     开放态：token=<新> 或 newtoken=<新> 均可
+     私有态：必须带当前 token=<旧>，并用 newtoken=<新> 换上新令牌 */
+  if ((tokPresent || newTokPresent) && !hasWrite) {
+    String target = newTokPresent ? newTok : tokGiven;
+    if (locked && !tokOk)       { publishLog(F("[CFG] 拒绝：token 不对")); return; }
+    if (target.length() == 0)   { publishLog(F("[CFG] token=非法(为空)")); return; }
+    if (!cfgValidToken(target.c_str())) {
+      publishLog(F("[CFG] token=非法(1-32 位 a-z0-9_-)")); return;
+    }
+    if (target == String(nb.token)) { publishLog(F("[CFG] token=未变")); return; }
+    memset(nb.token, 0, sizeof(nb.token));
+    strncpy(nb.token, target.c_str(), sizeof(nb.token) - 1);
+    nbSave();
+    /* 永不回显明文：签发者自己知道签了什么 */
+    publishLog(F("[CFG] token=已设"));
+    return;
+  }
+
+  /* 普通写操作：私有态必须带对 token，整条拒绝、一个字节都不改 */
+  if (locked && !tokOk) { publishLog(F("[CFG] 拒绝：token 不对")); return; }
+
   bool     save     = true;
   bool     needBoot = false;      /* 改了要重连/换 topic 的项 */
+  bool     netChanged = false;    /* WiFi 书/回滚信息变了，要 nbSave() */
   String   ack      = F("[CFG]");
   bool     anyOk    = false;
+  String   newSsid, newPass;      /* WiFi 两项先收着，循环完统一处理 */
+  bool     hasSsid = false, hasPass = false;
 
   int start = 0;
   while (start < (int)in.length()) {
@@ -296,6 +358,12 @@ static void handleCfg(const char* body) {
 
     if (k == "save") {
       save = (v != "0");
+    } else if (k == "token" || k == "newtoken" || k == "tokenclear") {
+      /* 第一遍已处理 */
+    } else if (k == "ssid") {
+      newSsid = v; hasSsid = true;
+    } else if (k == "pass") {
+      newPass = v; hasPass = true;
     } else if (k == "baud") {
       long b = v.toInt();
       if (!cfgValidBaud((uint32_t)b)) {
@@ -358,10 +426,46 @@ static void handleCfg(const char* body) {
     }
   }
 
+  /* WiFi 变更：ssid / pass 收齐后统一处理 */
+  if (hasSsid || hasPass) {
+    String s2 = hasSsid ? newSsid : String(cfg.ssid);
+    String p2;
+    if (hasPass) p2 = newPass;
+    else {
+      int ix = nbFind(s2.c_str());
+      p2 = (ix >= 0) ? String(nb.items[ix].pass) : String(cfg.pass);
+    }
+    if (s2.length() == 0 || s2.length() > 32) {
+      ack += F(" ssid=非法");
+    } else if (p2.length() < 8 || p2.length() > 63) {
+      ack += F(" pass=非法(要8-63位)");
+    } else if (s2 == String(cfg.ssid) && p2 == String(cfg.pass)) {
+      ack += F(" wifi=未变");
+    } else {
+      /* 记下改之前的那组，60 秒连不上就回滚它 */
+      if (cfg.ssid[0]) {
+        memset(nb.prevSsid, 0, sizeof(nb.prevSsid));
+        strncpy(nb.prevSsid, cfg.ssid, sizeof(nb.prevSsid) - 1);
+        memset(nb.prevPass, 0, sizeof(nb.prevPass));
+        strncpy(nb.prevPass, cfg.pass, sizeof(nb.prevPass) - 1);
+        nb.rbPending = 1;
+      }
+      memset(cfg.ssid, 0, sizeof(cfg.ssid));
+      strncpy(cfg.ssid, s2.c_str(), sizeof(cfg.ssid) - 1);
+      memset(cfg.pass, 0, sizeof(cfg.pass));
+      strncpy(cfg.pass, p2.c_str(), sizeof(cfg.pass) - 1);
+      nbUpsert(cfg.ssid, cfg.pass);
+      ack += F(" wifi="); ack += s2;
+      ack += F("(60秒连不上回滚)");
+      netChanged = true; needBoot = true; anyOk = true;
+    }
+  }
+
   if (!anyOk) ack += F(" 没有可应用的项");
 
   if (anyOk && save) {
     ack += cfgSave() ? F(" 已存盘") : F(" 存盘失败");
+    if (netChanged) nbSave();
   } else if (anyOk) {
     ack += F(" 未存盘(重启后回原值)");
   }
