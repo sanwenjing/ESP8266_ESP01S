@@ -363,7 +363,7 @@ static void handleSave() {
   cfg = t;
   cfgEchoAll("即将写入 Flash 的配置");
   bool ok = cfgSave();
-  if (ok) { nbUpsert(cfg.ssid, cfg.pass); nbSave(); }   /* 加进 WiFi 书，下次就近能连 */
+  /* WiFi 书不在这里写：等设备真连上这个网络后由 staTick 入书（连成功才记） */
   echoLine(ok ? F(">>> 写盘成功，重启中") : F(">>> 写盘失败！"));
 
   srv.send(200, "text/html; charset=utf-8",

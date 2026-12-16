@@ -442,7 +442,9 @@ static void handleCfg(const char* body) {
     } else if (s2 == String(cfg.ssid) && p2 == String(cfg.pass)) {
       ack += F(" wifi=未变");
     } else {
-      /* 记下改之前的那组，60 秒连不上就回滚它 */
+      /* 记下改之前的那组，60 秒连不上就回滚它。
+         注意：这里**不**写 WiFi 书 —— 只有真连上（staTick 里）才入书，
+         没连成功过的网络不进书、不占位置、不拖慢以后的扫描。 */
       if (cfg.ssid[0]) {
         memset(nb.prevSsid, 0, sizeof(nb.prevSsid));
         strncpy(nb.prevSsid, cfg.ssid, sizeof(nb.prevSsid) - 1);
@@ -454,7 +456,6 @@ static void handleCfg(const char* body) {
       strncpy(cfg.ssid, s2.c_str(), sizeof(cfg.ssid) - 1);
       memset(cfg.pass, 0, sizeof(cfg.pass));
       strncpy(cfg.pass, p2.c_str(), sizeof(cfg.pass) - 1);
-      nbUpsert(cfg.ssid, cfg.pass);
       ack += F(" wifi="); ack += s2;
       ack += F("(60秒连不上回滚)");
       netChanged = true; needBoot = true; anyOk = true;

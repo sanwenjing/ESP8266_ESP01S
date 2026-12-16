@@ -33,9 +33,13 @@ static uint32_t gBootAt    = 0;     /* 开机时刻，回滚计时用 */
 enum { ST_WAIT = 0, ST_SCANNING, ST_CONNECTING };
 static uint8_t  gStaState = ST_WAIT;
 static uint32_t gStaTimer = 0;
-static int8_t   gCand[WIFI_MAX];
+static int8_t   gCand[WIFI_MAX + 1];
 static uint8_t  gCandCnt  = 0;
 static uint8_t  gCandIx   = 0;
+static const char* gCandSsid[WIFI_MAX + 1];   /* 候选表：cfg 当前项 + 书里其它项 */
+static const char* gCandPass[WIFI_MAX + 1];
+static bool     gConnChecked = false;         /* 本次连接是否已做过"连上校验/入书" */
+static bool     gOnCfgSsid   = false;         /* 连上的网络是不是 cfg.ssid */
 
 /* 重置键状态机 */
 static bool     gArmed      = false;  /* 必须先见过高电平才武装 */
@@ -95,43 +99,53 @@ static void doFactoryReset() {
 }
 
 /* ==================== STA 就近连接 ==================== */
-/* 扫描（异步，不阻塞 loop）→ 在已记住的 WiFi 里按 RSSI 从强到弱排 → 逐个连，
+/* 扫描（异步，不阻塞 loop）→ 候选 = cfg 当前项 + 书里记住的组，按 RSSI 从强到弱排 → 逐个连，
    单组 15 秒超时换下一组 → 一轮都失败就等 5 秒再扫。
-   远程改过 WiFi 时（nb.rbPending）加一条回滚：开机 60 秒还没连上 → 退回上一组。 */
+   只有真连上（且连的就是 cfg.ssid）才把 cfg.ssid/pass 收进 WiFi 书 —— 没连成功过的网络不进书。
+   远程改过 WiFi 时（nb.rbPending）加一条回滚：开机 60 秒改后的 SSID 还没连上 → 退回上一组。 */
 
 static void staBeginCand() {
-  WifiEntry* e = &nb.items[gCand[gCandIx]];
   WiFi.disconnect();
-  WiFi.begin(e->ssid, e->pass);
+  WiFi.begin(gCandSsid[gCandIx], gCandPass[gCandIx]);
 }
 
 /* 回滚：远程刚改的 WiFi 60 秒内没连上（包括连到书里别的旧网络、不是改后的那个）→
-   退回上一组并重启。同时把上一组写回 WiFi 书，防止「同一个 SSID 改密码改错」把旧密码覆盖掉。 */
+   退回上一组并重启。改后的那组没连上过、从没进书，没什么要清的；旧一组在书里也没动过。 */
 static void staDoRollback() {
   memset(cfg.ssid, 0, sizeof(cfg.ssid));
   strncpy(cfg.ssid, nb.prevSsid, sizeof(cfg.ssid) - 1);
   memset(cfg.pass, 0, sizeof(cfg.pass));
   strncpy(cfg.pass, nb.prevPass, sizeof(cfg.pass) - 1);
   cfgSave();
-  nbUpsert(cfg.ssid, cfg.pass);
   nb.rbPending = 0;
   nbSave();
   ESP.restart();
 }
 
+/* 连上了：确认是不是 cfg.ssid；是的话算验证通过 → 收进书 + 撤回滚标记 */
+static void staOnConnected() {
+  gConnChecked = true;
+  gOnCfgSsid = (WiFi.SSID() == String(cfg.ssid));
+  if (gOnCfgSsid) {
+    int ix = nbFind(cfg.ssid);
+    bool dirty = (ix < 0) || (strcmp(nb.items[ix].pass, cfg.pass) != 0);
+    if (dirty) nbUpsert(cfg.ssid, cfg.pass);
+    if (nb.rbPending) { nb.rbPending = 0; dirty = true; }
+    if (dirty) nbSave();
+  }
+}
+
 static void staTick(uint32_t now) {
   if (WiFi.status() == WL_CONNECTED) {
     gStaFails = 0;
-    if (nb.rbPending) {
-      if (WiFi.SSID() == String(cfg.ssid)) {
-        nb.rbPending = 0; nbSave();                     /* 新 WiFi 验证通过，撤掉回滚 */
-      } else if (nb.prevSsid[0] && now - gBootAt >= ROLLBACK_MS) {
-        staDoRollback();                                /* 连上的还是旧网络，新 WiFi 没验证通过 */
-      }
-    }
+    if (!gConnChecked) staOnConnected();
+    if (nb.rbPending && !gOnCfgSsid && nb.prevSsid[0] && now - gBootAt >= ROLLBACK_MS)
+      staDoRollback();                                  /* 连上的还是旧网络，新 WiFi 没验证通过 */
     gStaState = ST_WAIT;
     return;
   }
+  gConnChecked = false;
+  gOnCfgSsid   = false;
 
   if (nb.rbPending && nb.prevSsid[0] && now - gBootAt >= ROLLBACK_MS) staDoRollback();
 
@@ -157,20 +171,34 @@ static void staTick(uint32_t now) {
         break;
       }
 
-      /* 扫完了（n>=0）。对每一条已记住的 WiFi，找它在扫描结果里的最强 RSSI */
+      /* 扫完了（n>=0）。候选表：cfg 当前项（可能还没验证过、不在书里）+ 书里其它组，去重 */
+      int nCand = 0;
+      if (cfg.ssid[0] && cfg.pass[0]) {
+        gCandSsid[nCand] = cfg.ssid;
+        gCandPass[nCand] = cfg.pass;
+        nCand++;
+      }
+      for (int i = 0; i < nb.cnt && nCand <= WIFI_MAX; i++) {
+        if (strcmp(nb.items[i].ssid, cfg.ssid) == 0) continue;  /* 与 cfg 重复：以 cfg.ssid 的当前密码为准 */
+        gCandSsid[nCand] = nb.items[i].ssid;
+        gCandPass[nCand] = nb.items[i].pass;
+        nCand++;
+      }
+
+      /* 对每个候选，找它在扫描结果里的最强 RSSI */
       gCandCnt = 0;
-      if (n > 0) {
-        int32_t best[WIFI_MAX];
-        for (int i = 0; i < nb.cnt && i < WIFI_MAX; i++) best[i] = -1000;
+      if (n > 0 && nCand > 0) {
+        int32_t best[WIFI_MAX + 1];
+        for (int i = 0; i < nCand; i++) best[i] = -1000;
         for (int k = 0; k < n; k++) {
           String s = WiFi.SSID(k);
           int32_t r = WiFi.RSSI(k);
-          for (int i = 0; i < nb.cnt && i < WIFI_MAX; i++)
-            if (s == String(nb.items[i].ssid) && r > best[i]) best[i] = r;
+          for (int i = 0; i < nCand; i++)
+            if (s == String(gCandSsid[i]) && r > best[i]) best[i] = r;
         }
-        for (int i = 0; i < nb.cnt && i < WIFI_MAX; i++)
+        for (int i = 0; i < nCand; i++)
           if (best[i] > -1000) gCand[gCandCnt++] = (int8_t)i;
-        /* 按信号从强到弱（插入排序，最多 8 条） */
+        /* 按信号从强到弱（插入排序，最多 9 条） */
         for (int i = 1; i < gCandCnt; i++) {
           int8_t c = gCand[i];
           int32_t b = best[c];
