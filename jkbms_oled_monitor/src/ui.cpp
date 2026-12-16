@@ -294,7 +294,7 @@ static void drawStatusBar(bool connected, int rssi, bool stale) {
 #define PB_SEGS 12
 #define PB_SEGH 3
 #define PB_GAP  1
-#define PB_X    113
+#define PB_X    116
 #define PB_W    9
 #define PB_Y    17
 #define PB_H    (PB_SEGS * PB_SEGH + (PB_SEGS - 1) * PB_GAP)   // 47
@@ -408,12 +408,15 @@ static void screenOverview(const BmsData &d, const UiCtx &ctx, bool stale) {
   snprintf(b, sizeof(b), "%.2fV", d.packVoltage);
   txt(30 + cw + 4, 39, b);
 
-  // 安时比：当前 / 额定（额定来自保护板配置帧，没读到就 --）
+  // 安时比：当前 / 额定（额定来自保护板配置帧，没读到就 --），后面跟 SOC 百分比（老样式 87%）
   if (d.capNominalAh > 0.1f)
     snprintf(b, sizeof(b), "%.1f/%.1fAh", d.capRemainAh, d.capNominalAh);
   else
     snprintf(b, sizeof(b), "--/--Ah");
   txt(30, 50, b);
+  int aw = strW(b, false);
+  snprintf(b, sizeof(b), "%u%%", (unsigned)d.soc);
+  txt(30 + aw + 2, 50, b);
 
   // 右：功率柱 —— 自动量程：超过量程立刻抬到 500W 的整数倍；回落时每 2 秒降一档，最低 1000W
   uint16_t want = 1000;
