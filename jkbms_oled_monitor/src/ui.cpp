@@ -286,9 +286,56 @@ static void drawStatusBar(bool connected, int rssi, bool stale) {
   u8g2.drawHLine(0, 15, 128);
 }
 
+// ======== 首页（总览）v0.11.5 H2 版式 ========
+// 左：竖电池（液面按 SOC，呼吸动画）｜中：大功率 + 电流/电压 + 当前/额定 安时｜右：功率柱（自动量程）
+#define F_BIG u8g2_font_logisoso24_tf   // 大号数字：字高 24px、字宽 15px（"1150W" 刚好放得下）
+
+#define PB_SEGS 12
+#define PB_SEGH 3
+#define PB_GAP  1
+#define PB_X    113
+#define PB_W    9
+#define PB_Y    17
+#define PB_H    (PB_SEGS * PB_SEGH + (PB_SEGS - 1) * PB_GAP)   // 47
+
+static uint16_t s_scaleW = 1000;   // 功率柱当前满量程（W），自动升降
+static uint32_t s_scaleMs = 0;     // 上次换量程的时刻
+static float s_barPos = 0;         // 柱子当前高度（0..1），向目标平滑逼近
+static uint8_t s_batPh = 0;        // 竖电池"呼吸"相位
+static uint32_t s_batMs = 0;
+
+static void drawBatteryV(int x, int y, int w, int h, int soc, int shift) {
+  u8g2.drawBox(x + w / 3, y - 4, w / 3, 4);       // 顶部正极凸头
+  u8g2.drawFrame(x, y, w, h);
+  u8g2.drawFrame(x + 1, y + 1, w - 2, h - 2);     // 2px 粗边框
+  int ix = x + 4, iy = y + 4, iw = w - 8, ih = h - 8;
+  int fh = ih * soc / 100 - shift;               // 液面高度（减掉呼吸偏移）
+  if (fh > ih) fh = ih;
+  if (fh > 0) u8g2.drawBox(ix, iy + ih - fh, iw, fh);
+}
+
+static void drawPowerBar(float frac) {
+  int lit = (int)(frac * PB_SEGS + 0.0001f);
+  for (int i = 0; i < PB_SEGS; i++) {            // i=0 是最底下那格
+    int yb = PB_Y + PB_H - 1 - i * (PB_SEGH + PB_GAP);
+    int yt = yb - PB_SEGH + 1;
+    if (i < lit) u8g2.drawBox(PB_X, yt, PB_W, PB_SEGH);
+    else u8g2.drawFrame(PB_X, yt, PB_W, PB_SEGH);
+  }
+}
+
 static void screenOverview(const BmsData &d, const UiCtx &ctx, bool stale) {
-  drawStatusBar(ctx.connected, ctx.rssi, stale);
   char b[32];
+  // 顶行：状态（按电流正负自动切） + 数据新鲜度
+  // 电流 < -0.3A = 放电；> +0.3A = 充电；中间 = 静置（避免静置时读数抖动来回跳）
+  const char *st;
+  if (!ctx.connected) st = "未连接";
+  else if (d.currentA <= -0.3f) st = "放电";
+  else if (d.currentA >= 0.3f) st = "充电";
+  else st = "静置";
+  txt(30, 0, st);
+  txtR(126, 0, !ctx.connected ? "等待" : (stale ? "延时" : "实时"));
+
   if (stale && d.valid) {
     // 数据不再新鲜时绝不显示旧数值：昨天剩下的 12.5Ah 冒充今天实时电量，
     // 比读错字段更危险——用户会以为还有电，实际半路就没。
@@ -305,21 +352,60 @@ static void screenOverview(const BmsData &d, const UiCtx &ctx, bool stale) {
     return;
   }
 
-  txt(0, L1, "总压");
-  snprintf(b, sizeof(b), "%.2fV", d.packVoltage);
-  txtB(34, L1, b);
+  uint32_t now = millis();
 
-  txt(0, L2, "电流");
+  // 左：竖电池，每 350ms 换一次相位，液面在 0/4/2 px 之间起伏（呼吸）
+  if (now - s_batMs >= 350) {
+    s_batMs = now;
+    s_batPh = (uint8_t)((s_batPh + 1) % 3);
+  }
+  static const uint8_t kShift[3] = {0, 4, 2};
+  drawBatteryV(3, 7, 24, 55, d.soc, kShift[s_batPh]);
+
+  // 中：大功率数字（基线 y=41 → 字身 17..41）
+  int pw = (int)(d.powerW + 0.5f);
+  snprintf(b, sizeof(b), "%d", pw);
+  u8g2.setFont(F_BIG);
+  u8g2.drawStr(30, 41, b);
+  int wn = u8g2.getStrWidth(b);
+  u8g2.setFont(F_VAL);
+  u8g2.drawStr(30 + wn + 1, 41, "W");
+
+  // 电流（带符号）+ 电压
   snprintf(b, sizeof(b), "%+.2fA", d.currentA);
-  txtB(34, L2, b);
+  txtB(30, 39, b);
+  int cw = strW(b, true);
+  snprintf(b, sizeof(b), "%.2fV", d.packVoltage);
+  txt(30 + cw + 4, 39, b);
 
-  txt(0, L3, "电量");
-  // 额定容量没从保护板读到（配置帧还没来/丢了）就显示 --，不拿假值凑
-  if (d.capNominalAh > 0.1f) snprintf(b, sizeof(b), "%.1fAh", d.capRemainAh);
-  else snprintf(b, sizeof(b), "--");
-  txtB(34, L3, b);
-  snprintf(b, sizeof(b), "%u%%", d.soc);
-  txtBR(126, L3, b);
+  // 安时比：当前 / 额定（额定来自保护板配置帧，没读到就 --）
+  if (d.capNominalAh > 0.1f)
+    snprintf(b, sizeof(b), "%.1f/%.1fAh", d.capRemainAh, d.capNominalAh);
+  else
+    snprintf(b, sizeof(b), "--/--Ah");
+  txt(30, 50, b);
+
+  // 右：功率柱 —— 自动量程：超过量程立刻抬到 500W 的整数倍；回落时每 2 秒降一档，最低 1000W
+  uint16_t want = 1000;
+  if (d.powerW > (float)want) {
+    int steps = (int)((d.powerW + 499.0f) / 500.0f);
+    int w2 = steps * 500;
+    want = (w2 > 60000) ? 60000 : (uint16_t)w2;
+  }
+  if (want > s_scaleW) {
+    s_scaleW = want;
+    s_scaleMs = now;
+  } else if (want < s_scaleW && now - s_scaleMs >= 2000) {
+    s_scaleW = (uint16_t)(s_scaleW - 500);
+    if (s_scaleW < want) s_scaleW = want;
+    if (s_scaleW < 1000) s_scaleW = 1000;
+    s_scaleMs = now;
+  }
+  float target = d.powerW / (float)s_scaleW;
+  if (target > 1) target = 1;
+  s_barPos += (target - s_barPos) * 0.45f;     // 5Hz 刷新，每帧逼近 45%
+  if (fabsf(target - s_barPos) < 0.01f) s_barPos = target;
+  drawPowerBar(s_barPos);
 }
 
 static void screenCells(const BmsData &d, int firstCell) {

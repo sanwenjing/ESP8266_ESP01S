@@ -13,6 +13,7 @@ struct BmsData {
   float packVoltage = 0;      // 单体求和，最可靠
   float rawTotalVoltage = 0;  // 帧里的总压，仅用于串口核对
   float currentA = 0;         // 正=充电 负=放电
+  float powerW = 0;           // 功率（正数）= |总压 × 电流|（v0.11.5 首页功率柱用）
   uint8_t soc = 0;
   float capRemainAh = 0;
   float capNominalAh = 0;

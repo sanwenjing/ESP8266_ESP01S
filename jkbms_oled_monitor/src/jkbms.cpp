@@ -215,6 +215,8 @@ static void parseCell(const uint8_t *f, const Layout &l, BmsData &d) {
   }
 
   d.currentA = (l.curI16 ? (float)(int16_t)rd16(f + l.cur) : (float)rdi32(f + l.cur)) * l.curScale;
+  // 功率：直接用 总压×电流，不依赖帧里 154 那个字段的符号约定（和 154 实核对过：53.127×10.25=544.55W）
+  d.powerW = fabsf(d.packVoltage * d.currentA);
   d.t1 = rd16(f + l.t1) / 10.0f;
   d.t2 = rd16(f + l.t2) / 10.0f;
   d.tMos = rd16(f + l.tmos) / 10.0f;
