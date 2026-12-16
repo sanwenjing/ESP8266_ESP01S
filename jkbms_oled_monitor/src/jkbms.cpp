@@ -90,6 +90,8 @@ struct Layout {
   int cells;
   float tvScale;   // 总压单位：0.001V 或 0.01V
   int avg, delta, maxc, minc, res, tv, pw, cur;
+  float curScale;  // 电流单位：0.001（i32 老布局）或 0.01（i16，BD 帧）
+  bool curI16;     // true=2 字节 i16（BD 帧）；false=4 字节 i32（老布局）
   int t1, t2, tmos, warn, bcur, bact, soc;
   int capr, capn, cyc, cycc, mchg, mdsg, balact;
 };
@@ -106,6 +108,8 @@ static Layout makeLayout(int shift, int cells) {
   l.tv = 118 + shift;
   l.pw = 122 + shift;
   l.cur = 126 + shift;
+  l.curScale = 0.001f;
+  l.curI16 = false;
   l.t1 = 130 + shift;
   l.t2 = 132 + shift;
   l.tmos = 134 + shift;
@@ -133,13 +137,14 @@ static Layout makeLayout(int shift, int cells) {
 //   T2     214       i16 0.1℃（256 -> 25.6）
 //   MOS    196       i16 0.1℃（353 -> 35.3）
 //   SOC    173       u8（63 -> 63%），与 APP 的 63% 一致
-//   电流   220       i32 0.001A（静置 1，拧转把 8547 -> 8.55A）
+//   电流   158       i16 0.01A，负=放电 正=充电（拧转把时 -10.25 / -3.41 / -7.52 / -7.17A，逐帧在变）
+//   功率   154       u32 0.01W（54455 -> 544.55W，正好 = 53.127V × 10.25A，与电流互校）
+//   220 不是电流：拧转把时它固定 8547、静置固定 1，整个带载期间一个数都不变（冻结值）。
+//       之前把它当 i32 0.001A 读出 "8.55A"，是假读数；真实电流靠 154/158 这对互校确认。
 //   剩余容量 由 SOC×额定容量算：63%×15Ah=9.45Ah，APP 显示 9.4Ah
 //   注意 178/190 处的 12482/83 是恒定的静态值（上次满充记录），不是实时量，
 //   之前当成剩余容量和 SOC 用，导致屏上一直显示 12.48Ah/83%，与 APP 差 3Ah。
 //   温度   164       i16 0.1℃（82 -> 8.2℃，APP 8.6℃）
-// 电流还没实测确认（抓帧时电池静止，全帧找不到非零电流），先按 230 暂定，
-// 日志里会把候选原始值打出来，等带电运行时再校准。
 static Layout makeLayoutBD() {
   Layout l;
   l.cells = 24;
@@ -150,8 +155,10 @@ static Layout makeLayoutBD() {
   l.minc = 79;
   l.res = 80;
   l.tv = 234;
-  l.pw = 226;
-  l.cur = 220;
+  l.pw = 154;      // u32 0.01W（暂未上屏，留作核对）
+  l.cur = 158;
+  l.curScale = 0.01f;
+  l.curI16 = true;
   l.t1 = 164;
   l.t2 = 214;
   l.tmos = 196;
@@ -207,7 +214,7 @@ static void parseCell(const uint8_t *f, const Layout &l, BmsData &d) {
     d.rawTotalVoltage = rd16(f + l.tv) * 0.01f;
   }
 
-  d.currentA = rdi32(f + l.cur) / 1000.0f;
+  d.currentA = (l.curI16 ? (float)(int16_t)rd16(f + l.cur) : (float)rdi32(f + l.cur)) * l.curScale;
   d.t1 = rd16(f + l.t1) / 10.0f;
   d.t2 = rd16(f + l.t2) / 10.0f;
   d.tMos = rd16(f + l.tmos) / 10.0f;
