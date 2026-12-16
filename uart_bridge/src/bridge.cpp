@@ -195,6 +195,7 @@ static const char kHelpCfg[] PROGMEM =
 "newtoken=yy&token=xx 私有态轮换（带旧 token，换上新 newtoken）\n"
 "tokenclear=1&token=xx 清 token（需带当前 token）回开放态\n"
 "save=0               只改本次，重启回原值\n"
+"scan                 扫一次附近 WiFi 并按信号列出（只读诊断）\n"
 "非法值不生效，回执里写 xxx=非法";
 
 static const char kHelpTopic[] PROGMEM =
@@ -277,6 +278,46 @@ static void handleCfg(const char* body) {
 
   /* 查询不验 token：只读、不回密码/SSID（用户已确认） */
   if (in.length() == 0 || in == "?") { publishLog(cfgSummary()); return; }
+
+  /* scan：同步扫一次附近 WiFi（约 2~3 秒，期间 MQTT 可能短暂卡顿），按信号强弱列前 8 个。
+     只读诊断命令，不验 token；密码不回，已记住的网络标 *。 */
+  if (in == "scan") {
+    publishLog(F("[CFG] scan 扫附近 WiFi…"));
+    int n = WiFi.scanNetworks(false, true);
+    String out = F("[CFG] scan ");
+    if (n <= 0) {
+      out += F("没扫到网络(或扫描失败)");
+    } else {
+      String ss[16]; int32_t rs[16]; int m = 0;
+      for (int k = 0; k < n; k++) {
+        String s = WiFi.SSID(k);
+        if (s.length() == 0) continue;                 /* 隐藏 SSID 不列 */
+        int32_t r = WiFi.RSSI(k);
+        int j = -1;
+        for (int i = 0; i < m; i++) if (ss[i] == s) { j = i; break; }
+        if (j >= 0) { if (r > rs[j]) rs[j] = r; }
+        else if (m < 16) { ss[m] = s; rs[m] = r; m++; }
+      }
+      /* 按 RSSI 从强到弱 */
+      for (int i = 1; i < m; i++) {
+        String s = ss[i]; int32_t r = rs[i]; int j = i - 1;
+        while (j >= 0 && rs[j] < r) { ss[j + 1] = ss[j]; rs[j + 1] = rs[j]; j--; }
+        ss[j + 1] = s; rs[j + 1] = r;
+      }
+      out += String(n); out += F("个:");
+      int shown = 0;
+      for (int i = 0; i < m && shown < 8; i++) {
+        out += F(" ");
+        out += ss[i];
+        out += F("("); out += String((long)rs[i]); out += F(")");
+        if (nbFind(ss[i].c_str()) >= 0) out += F("*");
+        shown++;
+      }
+    }
+    WiFi.scanDelete();
+    publishLog(out);
+    return;
+  }
 
   /* 第一遍：只取 token / newtoken / tokenclear，判断是不是"纯 token 命令"
      token= 在私有态是当前令牌（用于校验）；newtoken= 是要换上的新令牌。 */
