@@ -105,8 +105,14 @@ static void doFactoryReset() {
    远程改过 WiFi 时（nb.rbPending）加一条回滚：开机 60 秒改后的 SSID 还没连上 → 退回上一组。 */
 
 static void staBeginCand() {
+  int idx = gCand[gCandIx];                 /* gCand[] 是按 RSSI 排过序的候选下标表 */
   WiFi.disconnect();
-  WiFi.begin(gCandSsid[gCandIx], gCandPass[gCandIx]);
+  WiFi.begin(gCandSsid[idx], gCandPass[idx]);
+  if (DBG_SERIAL) {
+    Serial.print(F("[STA] begin ix=")); Serial.print((int)gCandIx);
+    Serial.print(F(" ssid=")); Serial.print(gCandSsid[idx]);
+    Serial.print(F(" passlen=")); Serial.println((int)strlen(gCandPass[idx]));
+  }
 }
 
 /* 回滚：远程刚改的 WiFi 60 秒内没连上（包括连到书里别的旧网络、不是改后的那个）→
@@ -186,6 +192,11 @@ static void staTick(uint32_t now) {
       }
 
       /* 对每个候选，找它在扫描结果里的最强 RSSI */
+      if (DBG_SERIAL) {
+        Serial.print(F("[STA] raw scan:"));
+        for (int k = 0; k < n; k++) { Serial.print(" ["); Serial.print(WiFi.SSID(k)); Serial.print(","); Serial.print(WiFi.RSSI(k)); Serial.print("]"); }
+        Serial.println();
+      }
       gCandCnt = 0;
       if (n > 0 && nCand > 0) {
         int32_t best[WIFI_MAX + 1];
@@ -198,6 +209,12 @@ static void staTick(uint32_t now) {
         }
         for (int i = 0; i < nCand; i++)
           if (best[i] > -1000) gCand[gCandCnt++] = (int8_t)i;
+        if (DBG_SERIAL) {
+          Serial.print(F("[STA] nCand=")); Serial.print(nCand);
+          Serial.print(F(" best="));
+          for (int i = 0; i < nCand; i++) { Serial.print((int)best[i]); Serial.print(","); }
+          Serial.println();
+        }
         /* 按信号从强到弱（插入排序，最多 9 条） */
         for (int i = 1; i < gCandCnt; i++) {
           int8_t c = gCand[i];
