@@ -286,8 +286,9 @@ static void drawStatusBar(bool connected, int rssi, bool stale) {
   u8g2.drawHLine(0, 15, 128);
 }
 
-// ======== 首页（总览）v0.11.5 H2 版式 ========
-// 左：竖电池（液面按 SOC，呼吸动画）｜中：大功率 + 电流/电压 + 当前/额定 安时｜右：功率柱（自动量程）
+// ======== 首页（总览）v0.11.6 H3 版式 ========
+// 顶：信号条(左上) + 状态 放电/充电/静置 + 实时｜左：矮闪电｜中：大功率 + 电流/电压 + 安时比
+// 右：功率柱（只画实格，自动量程）
 #define F_BIG u8g2_font_logisoso24_tf   // 大号数字：字高 24px、字宽 15px（"1150W" 刚好放得下）
 
 #define PB_SEGS 12
@@ -301,39 +302,73 @@ static void drawStatusBar(bool connected, int rssi, bool stale) {
 static uint16_t s_scaleW = 1000;   // 功率柱当前满量程（W），自动升降
 static uint32_t s_scaleMs = 0;     // 上次换量程的时刻
 static float s_barPos = 0;         // 柱子当前高度（0..1），向目标平滑逼近
-static uint8_t s_batPh = 0;        // 竖电池"呼吸"相位
-static uint32_t s_batMs = 0;
 
-static void drawBatteryV(int x, int y, int w, int h, int soc, int shift) {
-  u8g2.drawBox(x + w / 3, y - 4, w / 3, 4);       // 顶部正极凸头
-  u8g2.drawFrame(x, y, w, h);
-  u8g2.drawFrame(x + 1, y + 1, w - 2, h - 2);     // 2px 粗边框
-  int ix = x + 4, iy = y + 4, iw = w - 8, ih = h - 8;
-  int fh = ih * soc / 100 - shift;               // 液面高度（减掉呼吸偏移）
-  if (fh > ih) fh = ih;
-  if (fh > 0) u8g2.drawBox(ix, iy + ih - fh, iw, fh);
+// 左侧闪电图标：按 mockup 的 7 个顶点做扫描线填充（矮版：y 20..54）
+static void drawBolt() {
+  static const int8_t px[7] = {13, 2, 10, 5, 22, 13, 20};
+  static const int8_t py[7] = {20, 37, 37, 54, 34, 34, 20};
+  for (int y = 20; y <= 54; y++) {
+    int xs[8];
+    int n = 0;
+    for (int i = 0; i < 7; i++) {
+      int j = (i + 1) % 7;
+      int y0 = py[i], y1 = py[j];
+      if (y0 == y1) continue;
+      int lo = (y0 < y1) ? y0 : y1;
+      int hi = (y0 < y1) ? y1 : y0;
+      if (y >= lo && y < hi) {                     // 半开区间：顶点不重复计
+        int x = px[i] + (px[j] - px[i]) * (y - y0) / (y1 - y0);
+        if (n < 8) xs[n++] = x;
+      }
+    }
+    if (n < 2) continue;
+    for (int a = 0; a < n; a++)                    // 2~4 个交点，冒泡排序
+      for (int b = a + 1; b < n; b++)
+        if (xs[b] < xs[a]) { int t = xs[a]; xs[a] = xs[b]; xs[b] = t; }
+    for (int k = 0; k + 1 < n; k += 2)
+      if (xs[k + 1] >= xs[k]) u8g2.drawHLine(xs[k], y, xs[k + 1] - xs[k] + 1);
+  }
+}
+
+// 左上角 4 格蓝牙信号条：x 2..17，底边 y=14；亮格实心、暗格空心
+static void drawSignal(int level) {
+  static const uint8_t h[4] = {4, 7, 10, 13};
+  for (int i = 0; i < 4; i++) {
+    int x = 2 + i * 4;
+    int yt = 14 - h[i] + 1;
+    if (i < level) u8g2.drawBox(x, yt, 3, h[i]);
+    else u8g2.drawFrame(x, yt, 3, h[i]);
+  }
+}
+
+// rssi -> 格数：≥-55 4 格；-56..-65 3 格；-66..-75 2 格；更弱 1 格
+static int signalLevel(int8_t rssi) {
+  if (rssi >= -55) return 4;
+  if (rssi >= -65) return 3;
+  if (rssi >= -75) return 2;
+  return 1;
 }
 
 static void drawPowerBar(float frac) {
   int lit = (int)(frac * PB_SEGS + 0.0001f);
-  for (int i = 0; i < PB_SEGS; i++) {            // i=0 是最底下那格
+  for (int i = 0; i < lit && i < PB_SEGS; i++) {   // 只画实格，空心格不画
     int yb = PB_Y + PB_H - 1 - i * (PB_SEGH + PB_GAP);
     int yt = yb - PB_SEGH + 1;
-    if (i < lit) u8g2.drawBox(PB_X, yt, PB_W, PB_SEGH);
-    else u8g2.drawFrame(PB_X, yt, PB_W, PB_SEGH);
+    u8g2.drawBox(PB_X, yt, PB_W, PB_SEGH);
   }
 }
 
 static void screenOverview(const BmsData &d, const UiCtx &ctx, bool stale) {
   char b[32];
-  // 顶行：状态（按电流正负自动切） + 数据新鲜度
+  // 顶行：信号条(左上) + 状态（按电流正负自动切） + 数据新鲜度
   // 电流 < -0.3A = 放电；> +0.3A = 充电；中间 = 静置（避免静置时读数抖动来回跳）
   const char *st;
   if (!ctx.connected) st = "未连接";
   else if (d.currentA <= -0.3f) st = "放电";
   else if (d.currentA >= 0.3f) st = "充电";
   else st = "静置";
-  txt(30, 0, st);
+  if (ctx.connected) drawSignal(signalLevel(ctx.rssi));
+  txt(21, 0, st);
   txtR(126, 0, !ctx.connected ? "等待" : (stale ? "延时" : "实时"));
 
   if (stale && d.valid) {
@@ -354,13 +389,8 @@ static void screenOverview(const BmsData &d, const UiCtx &ctx, bool stale) {
 
   uint32_t now = millis();
 
-  // 左：竖电池，每 350ms 换一次相位，液面在 0/4/2 px 之间起伏（呼吸）
-  if (now - s_batMs >= 350) {
-    s_batMs = now;
-    s_batPh = (uint8_t)((s_batPh + 1) % 3);
-  }
-  static const uint8_t kShift[3] = {0, 4, 2};
-  drawBatteryV(3, 7, 24, 55, d.soc, kShift[s_batPh]);
+  // 左：矮闪电
+  drawBolt();
 
   // 中：大功率数字（基线 y=41 → 字身 17..41）
   int pw = (int)(d.powerW + 0.5f);
