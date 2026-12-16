@@ -4,7 +4,9 @@
 // 改功能/修 bug 就要动这一行——提交前先看它变没变（见 iot-skill references/delivery.md）。
 // 0.10.0：补上 0.9.1 之后积压的一批改动（外框内缩、#EDGE、SSD1306 驱动修正、
 // 弹窗 15 秒倒计时、截屏两段式、重试间隔 15 秒、截屏冻结超时兜底）。
-#define FW_VERSION "0.10.0"
+// 0.11.0：命令改成 dev 前缀的统一命令（dev status/shot/log/say/page/bt/set...），
+// 旧单字母保留为别名。
+#define FW_VERSION "0.11.0"
 
 // ======== 引脚 ========
 // 屏幕排针顺序 GND / VCC / SCL / SDA，按顺序接

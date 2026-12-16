@@ -513,6 +513,114 @@ static void handleHashCmd(const char *p) {
   if (*p) { setMsg(p, ""); return; }              // # 任意文字
 }
 
+// ---------------- 统一命令：dev <组> <动作> [参数] ----------------
+// 约定（iot-skill 远程调试）：全小写、单空格分词、一行一条、大小写不敏感；
+// 参数永远在最后（say 之后整行原样当文字）；每条命令回一行回执：
+//   成功   [CMD] OK dev shot
+//   失败   [CMD] ERR ...
+// 旧的单字母命令（P/D/?/R/S/H/X）和 "# 文字" 先留作别名，等脚本全换完再删。
+// devWord: 匹配整词（不区分大小写），后面必须是行尾或空格；"statusx" 不算 status。
+static bool devWord(const char *s, const char *w, const char **rest) {
+  size_t i = 0;
+  for (; w[i]; i++) {
+    if (tolower((unsigned char)s[i]) != w[i]) return false;
+  }
+  if (s[i] != 0 && s[i] != ' ') return false;
+  while (s[i] == ' ') i++;
+  if (rest) *rest = s + i;
+  return true;
+}
+
+static void handleDevCmd(const char *p) {
+  while (*p == ' ') p++;
+  const char *rest = nullptr;
+  if (!*p) {
+    jkLogLine("[CMD] ERR dev 缺少子命令，发 dev help");
+    return;
+  }
+  if (devWord(p, "help", &rest)) {
+    jkLogLine("[CMD] OK dev help");
+    jkLogLine("[CMD]   dev status | dev shot | dev log | dev say 文字 | dev clear | dev reboot");
+    jkLogLine("[CMD]   dev page edge|main | dev bt scan|reset|raw | dev set 项 值(预留)");
+    return;
+  }
+  if (devWord(p, "status", &rest)) {
+    jkLogf("[CMD] OK dev status st=%d rssi=%d 帧=%lu 坏帧=%lu 丢=%lu\n", (int)st,
+                  (int)JkBms::rssi(), (unsigned long)JkBms::frameCount(),
+                  (unsigned long)JkBms::frameErrorCount(), (unsigned long)jkLogDropped());
+    return;
+  }
+  if (devWord(p, "shot", &rest)) {
+    jkLogLine("[CMD] OK dev shot 截屏导出显存");
+    Ui::dumpScreenStart();
+    return;
+  }
+  if (devWord(p, "log", &rest)) {
+    jkLogLine("[CMD] OK dev log 导出日志");
+    Logbuf::dumpSerial();
+    return;
+  }
+  if (devWord(p, "say", &rest)) {
+    if (!*rest) { jkLogLine("[CMD] ERR dev say 缺少文字"); return; }
+    jkLogf("[CMD] OK dev say %s\n", rest);
+    setMsg(rest, "");
+    return;
+  }
+  if (devWord(p, "clear", &rest)) {
+    g_edgeTest = false;
+    clearMsg();
+    jkLogLine("[CMD] OK dev clear");
+    return;
+  }
+  if (devWord(p, "reboot", &rest)) {
+    jkLogLine("[CMD] OK dev reboot");
+    delay(120);
+    ESP.restart();
+    return;
+  }
+  if (devWord(p, "page", &rest)) {
+    if (devWord(rest, "edge", &rest)) {
+      g_edgeTest = true;
+      clearMsg();
+      jkLogLine("[CMD] OK dev page edge");
+      return;
+    }
+    if (devWord(rest, "main", &rest)) {
+      g_edgeTest = false;
+      clearMsg();
+      g_screen = 0;
+      jkLogLine("[CMD] OK dev page main");
+      return;
+    }
+    jkLogf("[CMD] ERR dev page 不认识的页 '%s'（edge|main）\n", rest);
+    return;
+  }
+  if (devWord(p, "bt", &rest)) {
+    if (devWord(rest, "scan", &rest)) {
+      jkLogLine("[CMD] OK dev bt scan 重新扫描");
+      startScan();
+      return;
+    }
+    if (devWord(rest, "reset", &rest)) {
+      jkLogLine("[CMD] OK dev bt reset 复位蓝牙连接");
+      enterRetry();
+      return;
+    }
+    if (devWord(rest, "raw", &rest)) {
+      jkLogLine("[CMD] OK dev bt raw 导出最近一帧原始字节");
+      JkBms::dumpRaw();
+      return;
+    }
+    jkLogf("[CMD] ERR dev bt 不认识的子命令 '%s'（scan|reset|raw）\n", rest);
+    return;
+  }
+  if (devWord(p, "set", &rest)) {
+    jkLogLine("[CMD] ERR dev set 是预留命令，现在没有可设项");
+    return;
+  }
+  jkLogf("[CMD] ERR 未知命令 dev %s\n", p);
+}
+
 static void pollUartCmd() {
   while (Serial0.available() > 0) {
     int c = Serial0.read();
@@ -526,6 +634,14 @@ static void pollUartCmd() {
           s_netLastMs = millis();
           s_netEver = true;
           handleHashCmd(s_cmdBuf + 1);
+          s_cmdLen = 0;
+          s_cmdOverflow = false;
+          continue;
+        }
+        // 统一命令：dev 开头（整词，大小写不敏感）走新的分派器。
+        // 必须在单字母 switch 之前拦——否则 "dev ..." 会被旧的 'D'（导出日志）吃掉。
+        if (devWord(s_cmdBuf, "dev", NULL)) {
+          handleDevCmd(s_cmdBuf + 3);
           s_cmdLen = 0;
           s_cmdOverflow = false;
           continue;
