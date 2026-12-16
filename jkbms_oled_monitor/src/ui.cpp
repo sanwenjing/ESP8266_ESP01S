@@ -314,7 +314,9 @@ static void screenOverview(const BmsData &d, const UiCtx &ctx, bool stale) {
   txtB(34, L2, b);
 
   txt(0, L3, "电量");
-  snprintf(b, sizeof(b), "%.1fAh", d.capRemainAh);
+  // 额定容量没从保护板读到（配置帧还没来/丢了）就显示 --，不拿假值凑
+  if (d.capNominalAh > 0.1f) snprintf(b, sizeof(b), "%.1fAh", d.capRemainAh);
+  else snprintf(b, sizeof(b), "--");
   txtB(34, L3, b);
   snprintf(b, sizeof(b), "%u%%", d.soc);
   txtBR(126, L3, b);

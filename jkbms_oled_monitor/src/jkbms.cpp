@@ -235,8 +235,9 @@ static void parseCell(const uint8_t *f, const Layout &l, BmsData &d) {
 
   // 剩余容量：帧里没有直接给 Ah（178 那个 12482 是静态记录），
 // 但 SOC 和额定容量都可靠，乘出来就是。63%×15Ah=9.45Ah，与 APP 的 9.4Ah 吻合。
-  d.capNominalAh = (s_capNomAh > 0.1f) ? s_capNomAh : 15.0f;
-  d.capRemainAh = d.soc * d.capNominalAh / 100.0f;
+  // 额定容量只认保护板配置帧推过来的值；没收到就是 0（未知），绝不编一个默认值
+  d.capNominalAh = s_capNomAh;
+  d.capRemainAh = (d.capNominalAh > 0.1f) ? (d.soc * d.capNominalAh / 100.0f) : 0.0f;
   d.cycles = rd32(f + l.cyc);
   d.cycleCapAh = rd32(f + l.cycc) / 1000.0f;
   d.mosCharge = f[l.mchg] != 0;
@@ -372,14 +373,18 @@ static void handleFrame(const uint8_t *f) {
     s_hasRaw = true;
   }
   if (type == 0x01) {
-    // 配置帧里唯一有用的是额定容量：off=50，u16，0.001Ah（15000 = 15Ah）
-    uint16_t capn = rd16(f + 50);
-    if (capn >= 1000 && capn <= 20000) {
+    // 配置帧里唯一有用的是额定容量：off=50，u32，0.001Ah（15000 = 15Ah）
+    // 原始帧实测：off50..53 = 98 3A 00 00（watch_car1.txt 的 0x01 帧），所以是 4 字节。
+    uint32_t capn = rd32(f + 50);
+    if (capn >= 1000 && capn <= 3000000) {   // 1Ah ~ 3000Ah，换多大的电池都能读
       float v = capn / 1000.0f;
       if (fabsf(v - s_capNomAh) > 0.01f) {
         s_capNomAh = v;
         jkLogf("[JK] 额定容量 %.2fAh（配置帧）\n", v);
       }
+    } else {
+      jkLogf("[JK] WARN 配置帧额定容量 off50=%lu 不像容量（0x%08lX），忽略\n",
+             (unsigned long)capn, (unsigned long)capn);
     }
     return;   // 其余字段都是保护阈值，不能当实时数据解析
   }
