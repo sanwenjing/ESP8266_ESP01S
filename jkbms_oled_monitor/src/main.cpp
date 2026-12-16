@@ -31,6 +31,7 @@ static bool g_lastWeak = false;  // 上次选中/连接时的信号是否偏弱
 static int g_listSel = 0;
 static int g_screen = 0;
 static int g_cellScreens = 1;
+static uint32_t g_pageAt = 0;  // 最后一次按键翻页的时刻（自动回首页用）
 
 static bool g_dlgOpen = false;
 static bool g_dlgConfirm = false;
@@ -181,6 +182,7 @@ static void onShortPress() {
       break;
     case ST_RUN:
       g_screen = (g_screen + 1) % (g_cellScreens + 4);
+      g_pageAt = millis();
       break;
     default:
       break;
@@ -798,6 +800,13 @@ void loop() {
         enterRetry();
       } else {
         computeScreens();
+        // 轻按翻到别的页后，3 秒没再按就自动回首页（g_screen=0 是总览页）。
+        // 只看"不是首页"还不行——刚上电 g_pageAt=0，millis() 可能小于 3000，
+        // 用差值比较在溢出时也对；g_pageAt 为 0 时说明还没按过，本身 g_screen 就是 0。
+        if (g_screen != 0 && g_pageAt != 0 &&
+            (uint32_t)(millis() - g_pageAt) >= PAGE_AUTO_RETURN_MS) {
+          g_screen = 0;
+        }
       }
       break;
 
