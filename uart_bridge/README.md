@@ -1,6 +1,6 @@
 # uart_bridge — 串口 ↔ MQTT 透明桥（ESP-01S / ESP8266）
 
-> **状态**：`v0.3.5` 已编译，**待烧录验证**（写固件时 COM47 未插上）；v0.3.4（心跳含 `ip`/`ssid`、`[STA] connected` 日志）及之前 v0.3.x 主链路已真机验证，见 `docs/验收记录.md` §6。
+> **状态**：`v0.3.5` 已烧录到新模块（COM46）并通过真机验证：通用 GPIO 通道 `gpio0`/`gpio1` 控制、回执、查询、非法值拒绝，`help/cfg` 568 字节完整不截断；v0.3.x 主链路（token、回滚、WiFi 书、就近连接、scan、心跳 ip/ssid）此前已验证，见 `docs/验收记录.md` §6。
 > 本文件写"要做什么、按什么规则做"；实现细节在 `src/`，验证进度在 `docs/验收记录.md`。
 
 ---
@@ -467,4 +467,4 @@ uart_bridge/
 
 | v0.3.3 | 2026-12-16 | **修 bug**：v0.3.1 重构候选表时 `staBeginCand()` 漏了一层下标(`gCandSsid[gCandIx]` 而不是 `gCandSsid[gCand[gCandIx]]`)，导致排序后永远只试候选表第 0 项(`cfg.ssid`)；表现为当前 WiFi 掉了之后不会切到书里另一组、每轮白等 15 秒、20 轮后反复重启。修好后掉线 → 几秒内自动切到书里可用网络 | 已烧录真机验证：关掉 huawei60 热点 → 设备自动切到 CMCC-d4Yz(192.168.31.34)并重新 online |
 | v0.3.4 | 2026-12-16 | `hb` 心跳 JSON 新增 `ip`、`ssid`（当前实际连接的网络，非 `cfg.ssid`，SSID 做 JSON 转义）；MQTT 连上后 `log` 增一条 `[STA] connected ssid=... ip=... rssi=...`；`help/topic` 与 `help/cfg` 文案同步（顺手修正 `ssid/pass` 说明为“连上才入已记列表”） | 已烧录真机验证：`hb` 含 `"ip":"192.168.31.34","ssid":"CMCC-d4Yz","ver":"0.3.4"`，`log` 有 `[STA] connected ssid=CMCC-d4Yz ip=192.168.31.34 rssi=-54` |
-| v0.3.5 | 2026-12-17 | 通用 GPIO 控制：`cfg` 新增 `gpio0`/`gpio1` 通道键（`0`/`1`/`in`），对外只认通道号，引脚映射在 `main.cpp` 的 `kGpioPin[]`（通道 0→GPIO0，通道 1→GPIO2），换板只改映射；只改运行期不存盘，重启全部回 `in`（上电 strapping 脚为高）；通道 1 输出时重置键暂停，回 `in` 后重新武装；`cfg ?` 带 `gpio0= gpio1=`；`help/cfg` 补说明并压缩文案（原 850B 超过 560 缓冲会被截断，发布缓冲改 700）；`save=` 不再被 gpio 触发写 Flash | 已编译（Flash 44.4%、RAM 55.1%）；**待烧录真机验证** |
+| v0.3.5 | 2026-12-17 | 通用 GPIO 控制：`cfg` 新增 `gpio0`/`gpio1` 通道键（`0`/`1`/`in`），对外只认通道号，引脚映射在 `main.cpp` 的 `kGpioPin[]`（通道 0→GPIO0，通道 1→GPIO2），换板只改映射；只改运行期不存盘，重启全部回 `in`（上电 strapping 脚为高）；通道 1 输出时重置键暂停，回 `in` 后重新武装；`cfg ?` 带 `gpio0= gpio1=`；`help/cfg` 补说明并压缩文案（原 850B 超过 560 缓冲会被截断，发布缓冲改 700）；`save=` 不再被 gpio 触发写 Flash | 已烧录真机验证（见 `docs/验收记录.md` 第 34 项）：`?` 带 `gpio0= gpio1=`，`gpio0=0`/`gpio1=1`/`gpio1=0`/`in` 往返回执正确，`gpio2`/`2`/`abc` 回 `非法`；`help/cfg` 568B 含 gpio0/1 说明 |
