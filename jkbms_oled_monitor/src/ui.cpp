@@ -171,15 +171,13 @@ void Ui::scanning(int secLeft, int found) {
   txtC(L1, b);
   snprintf(b, sizeof(b), "已发现 %d台", found);
   txtC(L2, b);
-  // 第三行原来固定写“请给保护板通电”，扫满 12 秒一动不动，看着像卡死
-  txtC(L3, found > 0 ? "寻找保护板" : "轻按立即重搜");
   u8g2.sendBuffer();
 }
 
 void Ui::list(const ScanItem *items, int count, int jkCount, int sel) {
   u8g2.clearBuffer();
   char b[32];
-  snprintf(b, sizeof(b), "极空%d台", jkCount);
+  snprintf(b, sizeof(b), "极空%d/共%d", jkCount, count);
   txt(0, BAR, b);
   txtR(126, BAR, "长按选中");
   u8g2.drawHLine(0, 15, 128);

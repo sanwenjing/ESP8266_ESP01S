@@ -79,7 +79,7 @@ static uint32_t g_pinErrUntil = 0;      // "密码错误"提示显示到什么�
 static uint32_t holdTargetMs() {
   if (g_pinMode) return BTN_HOLD3_MS;   // 密码页不需要重置框的长按进度条
   if (g_dlgOpen) return BTN_HOLD3_MS;
-  if (st == ST_LIST && JkBms::scanJkCount() > 0) return BTN_HOLD3_MS;
+  if (st == ST_LIST && JkBms::scanCount() > 0) return BTN_HOLD3_MS;
   if (st != ST_SPLASH) return BTN_HOLD_RESET_MS;
   return 0;
 }
@@ -147,12 +147,12 @@ static void afterScan() {
   setState(ST_LIST);
   jkLogf("[APP] 扫描结束：设备 %d 台，极空 %d 台\n", JkBms::scanCount(),
                 JkBms::scanJkCount());
-  // 只有识别出极空才给选列表；扫到的全是手机/耳机这类“其它”设备时，走提示页 + 2 秒自动重搜，
-  // 不能让用户停在一堆杂设备里（v0.12.2）。
-  if (JkBms::scanJkCount() == 0) {
+  // 扫到什么就列什么：列表里是所有扫到的设备（极空排前面带竖条），最后加一行“重新搜索”。
+  // 一台都没扫到才走提示页 + 2 秒自动重搜（v0.12.4 改回）。
+  if (JkBms::scanCount() == 0) {
     Ui::noDevice(JkBms::scanCount(), JkBms::scanJkCount());
   } else {
-    Ui::list(JkBms::scanItem(0), JkBms::scanJkCount(), JkBms::scanJkCount(), 0);
+    Ui::list(JkBms::scanItem(0), JkBms::scanCount(), JkBms::scanJkCount(), 0);
   }
 }
 
@@ -344,12 +344,12 @@ static void onShortPress() {
       JkBms::scanEndNow();
       break;
     case ST_LIST:
-      if (JkBms::scanJkCount() == 0) {
+      if (JkBms::scanCount() == 0) {
         startScan();
       } else {
-        // 最后一行是“重新搜索”（sel == scanJkCount()）
-        g_listSel = (g_listSel + 1) % (JkBms::scanJkCount() + 1);
-        Ui::list(JkBms::scanItem(0), JkBms::scanJkCount(), JkBms::scanJkCount(), g_listSel);
+        // 最后一行是“重新搜索”（sel == scanCount()）
+        g_listSel = (g_listSel + 1) % (JkBms::scanCount() + 1);
+        Ui::list(JkBms::scanItem(0), JkBms::scanCount(), JkBms::scanJkCount(), g_listSel);
       }
       break;
     case ST_RUN:
@@ -375,8 +375,8 @@ static void onHold3() {
     pinLongPress();
     return;
   }
-  if (st == ST_LIST && JkBms::scanJkCount() > 0) {
-    if (g_listSel >= JkBms::scanJkCount()) {
+  if (st == ST_LIST && JkBms::scanCount() > 0) {
+    if (g_listSel >= JkBms::scanCount()) {
       // 选中了最后一行“重新搜索”（v0.12.3）
       jkLogLine("[APP] 选择：重新搜索");
       startScan();
@@ -559,10 +559,10 @@ static void render() {
       break;
     }
     case ST_LIST:
-      if (JkBms::scanJkCount() == 0) {
+      if (JkBms::scanCount() == 0) {
         Ui::noDevice(JkBms::scanCount(), JkBms::scanJkCount());
       } else {
-        Ui::list(JkBms::scanItem(0), JkBms::scanJkCount(), JkBms::scanJkCount(), g_listSel);
+        Ui::list(JkBms::scanItem(0), JkBms::scanCount(), JkBms::scanJkCount(), g_listSel);
       }
       break;
     case ST_CONNWAIT:
@@ -1022,9 +1022,9 @@ void loop() {
       break;
 
     case ST_LIST:
-      // 没有识别出极空：提示页停 NO_DEVICE_DWELL_MS 后自动重新搜索，循环扫（v0.12.1/0.12.2）。
-      // 识别出极空就停着等用户长按选中，不自动重扫（否则选到一半列表会被冲掉）。
-      if (JkBms::scanJkCount() == 0 && millis() - stSince >= NO_DEVICE_DWELL_MS) {
+      // 一台都没扫到：提示页停 NO_DEVICE_DWELL_MS 后自动重新搜索，循环扫（v0.12.1）。
+      // 扫到了设备就停着等用户选，不自动重扫（否则选到一半列表会被冲掉）。
+      if (JkBms::scanCount() == 0 && millis() - stSince >= NO_DEVICE_DWELL_MS) {
         jkLogLine("[APP] 没扫到设备，自动重新搜索");
         startScan();
       }
