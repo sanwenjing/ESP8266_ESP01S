@@ -18,3 +18,8 @@ uint32_t  bridgeDropCount();
 uint32_t  bridgeLostBytes();
 
 void      bridgeSetBaud(uint32_t baud); /* 改波特率并重开串口（保存后调用） */
+
+/* 通用 GPIO 通道（实现/引脚映射在 main.cpp）。val: -1=in(输入上拉), 0=输出低, 1=输出高
+   返回该通道新状态（-1/0/1），通道号非法返回 -2。不存盘。 */
+int8_t    gpioSet(uint8_t ch, int8_t val);
+int8_t    gpioGet(uint8_t ch);          /* -1=in, 0, 1；非法通道 -2 */

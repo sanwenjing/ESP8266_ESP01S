@@ -187,16 +187,16 @@ static const char kHelpCmd[] PROGMEM =
 "上行超过 512 字节会截断，上行 20 条/秒限流";
 
 static const char kHelpCfg[] PROGMEM =
-"[cfg] 写法 k=v&k=v，发 ? 查询当前值（查询不验 token）\n"
-"baud=9600            立即生效\n"
+"[cfg] k=v&k=v；?=查询(不验token)；非法值不生效，回执写 xxx=非法\n"
+"baud=9600  立即生效\n"
 "prefix/devid/host/port/user/mpass  存盘后重启\n"
-"ssid=xx&pass=yy      改 WiFi：存盘重启，连上后才入已记列表；60 秒连不上自动回滚\n"
-"token=xxx            开放态签发（之后写操作都要带 token=xxx）\n"
-"newtoken=yy&token=xx 私有态轮换（带旧 token，换上新 newtoken）\n"
-"tokenclear=1&token=xx 清 token（需带当前 token）回开放态\n"
-"save=0               只改本次，重启回原值\n"
-"scan                 扫一次附近 WiFi 并按信号列出（只读诊断）\n"
-"非法值不生效，回执里写 xxx=非法";
+"ssid=xx&pass=yy  改WiFi：连上才入记列表，60秒连不上回滚\n"
+"token=xx  开放态签发；之后写操作都要带 token=xx\n"
+"token=旧&newtoken=新  私有态轮换\n"
+"tokenclear=1&token=当前  清token回开放态\n"
+"gpio0/1=0|1|in  通用GPIO通道(0低/1高/in输入上拉)，不存盘、重启回in；gpio1输出时重置键停用\n"
+"save=0  只改本次，重启回原值\n"
+"scan  列附近WiFi(只读诊断)";
 
 static const char kHelpTopic[] PROGMEM =
 "[topic] log← 日志与上行数据  cmd→ 串口下行  stat← online|offline(retain)\n"
@@ -230,7 +230,7 @@ static const int kHelpSecCnt = sizeof(kHelpSecs) / sizeof(kHelpSecs[0]);
 /* 发一条帮助消息：name 为空 = 目录本身。全部 retain，新订阅者一连就收到。 */
 static void publishHelpMsg(const char* name, const char* text) {
   if (!mqtt.connected()) return;
-  static char buf[560];
+  static char buf[700];                 /* MQTT 缓冲 768，扣掉 topic 后最多约 700 */
   size_t n = strlen_P(text);
   if (n >= sizeof(buf)) n = sizeof(buf) - 1;
   memcpy_P(buf, text, n);
@@ -269,6 +269,11 @@ static String cfgSummary() {
   s += F(" mpass=");  s += (cfg.mpass[0] ? "(已设)" : "(空)");   /* 不回明文 */
   s += F(" token=");  s += (nb.token[0] ? "(已设)" : "(空)");    /* 不回明文 */
   s += F(" wifi=");   s += String((unsigned)nb.cnt); s += F("组"); /* 不列 SSID */
+  for (uint8_t i = 0; i < GPIO_CH_MAX; i++) {
+    int8_t st = gpioGet(i);
+    s += F(" gpio"); s += String((unsigned)i); s += F("=");
+    if (st < 0) s += F("in"); else s += String((int)st);
+  }
   return s;
 }
 
@@ -382,6 +387,7 @@ static void handleCfg(const char* body) {
   bool     netChanged = false;    /* WiFi 书/回滚信息变了，要 nbSave() */
   String   ack      = F("[CFG]");
   bool     anyOk    = false;
+  bool     cfgDirty = false;      /* 真有配置项变了，才需要存盘；gpio 不存盘 */
   String   newSsid, newPass;      /* WiFi 两项先收着，循环完统一处理 */
   bool     hasSsid = false, hasPass = false;
 
@@ -416,7 +422,7 @@ static void handleCfg(const char* body) {
         bridgeSetBaud(cfg.baud);          /* 立刻生效，不用重启 */
         ack += F(" baud:"); ack += String((unsigned long)old);
         ack += F("->");     ack += String((unsigned long)cfg.baud);
-        anyOk = true;
+        anyOk = true; cfgDirty = true;
       } else {
         ack += F(" baud=未变");
       }
@@ -426,7 +432,7 @@ static void handleCfg(const char* body) {
         memset(cfg.prefix, 0, sizeof(cfg.prefix));
         strncpy(cfg.prefix, v.c_str(), sizeof(cfg.prefix) - 1);
         ack += F(" prefix="); ack += v;
-        needBoot = true; anyOk = true;
+        needBoot = true; anyOk = true; cfgDirty = true;
       }
     } else if (k == "devid") {
       if (!cfgValidDevid(v.c_str())) { ack += F(" devid=非法"); continue; }
@@ -434,7 +440,7 @@ static void handleCfg(const char* body) {
         memset(cfg.devid, 0, sizeof(cfg.devid));
         strncpy(cfg.devid, v.c_str(), sizeof(cfg.devid) - 1);
         ack += F(" devid="); ack += v;
-        needBoot = true; anyOk = true;
+        needBoot = true; anyOk = true; cfgDirty = true;
       }
     } else if (k == "host") {
       if (v.length() == 0 || v.length() >= (int)sizeof(cfg.host)) { ack += F(" host=非法"); continue; }
@@ -442,7 +448,7 @@ static void handleCfg(const char* body) {
         memset(cfg.host, 0, sizeof(cfg.host));
         strncpy(cfg.host, v.c_str(), sizeof(cfg.host) - 1);
         ack += F(" host="); ack += v;
-        needBoot = true; anyOk = true;
+        needBoot = true; anyOk = true; cfgDirty = true;
       }
     } else if (k == "port") {
       long p = v.toInt();
@@ -450,7 +456,7 @@ static void handleCfg(const char* body) {
       if ((uint16_t)p != cfg.port) {
         cfg.port = (uint16_t)p;
         ack += F(" port="); ack += String((unsigned)cfg.port);
-        needBoot = true; anyOk = true;
+        needBoot = true; anyOk = true; cfgDirty = true;
       }
     } else if (k == "user" || k == "mpass") {
       char* dst = (k == "user") ? cfg.user : cfg.mpass;
@@ -460,8 +466,26 @@ static void handleCfg(const char* body) {
         memset(dst, 0, cap);
         strncpy(dst, v.c_str(), cap - 1);
         ack += F(" "); ack += k; ack += F("=已改");
-        needBoot = true; anyOk = true;
+        needBoot = true; anyOk = true; cfgDirty = true;
       }
+    } else if (k.startsWith("gpio")) {
+      /* 通用 GPIO 通道：gpio0 / gpio1 …，值 0 / 1 / in。只改运行期，不存盘。
+         通道号 → 实际引脚由 main.cpp 映射表决定，对外不暴露脚号。 */
+      String idx = k.substring(4);
+      bool digits = idx.length() > 0;
+      for (unsigned i = 0; i < idx.length(); i++) if (!isDigit(idx[i])) digits = false;
+      long ch = digits ? idx.toInt() : -1;
+      int8_t val = -9;
+      if (v == "in") val = -1;
+      else if (v == "0") val = 0;
+      else if (v == "1") val = 1;
+      if (!digits || ch < 0 || ch >= GPIO_CH_MAX || val == -9) {
+        ack += F(" "); ack += k; ack += F("=非法");
+        continue;
+      }
+      gpioSet((uint8_t)ch, val);
+      ack += F(" "); ack += k; ack += F("="); ack += v;
+      anyOk = true;                 /* 只改运行期，不触发存盘 */
     } else {
       ack += F(" "); ack += k; ack += F("=不认识");
     }
@@ -499,16 +523,16 @@ static void handleCfg(const char* body) {
       strncpy(cfg.pass, p2.c_str(), sizeof(cfg.pass) - 1);
       ack += F(" wifi="); ack += s2;
       ack += F("(60秒连不上回滚)");
-      netChanged = true; needBoot = true; anyOk = true;
+      netChanged = true; needBoot = true; anyOk = true; cfgDirty = true;
     }
   }
 
   if (!anyOk) ack += F(" 没有可应用的项");
 
-  if (anyOk && save) {
+  if (cfgDirty && save) {
     ack += cfgSave() ? F(" 已存盘") : F(" 存盘失败");
     if (netChanged) nbSave();
-  } else if (anyOk) {
+  } else if (cfgDirty) {
     ack += F(" 未存盘(重启后回原值)");
   }
   if (needBoot) ack += F(" 重启生效");

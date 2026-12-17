@@ -1,6 +1,6 @@
 # uart_bridge — 串口 ↔ MQTT 透明桥（ESP-01S / ESP8266）
 
-> **状态**：`v0.3.4` 已烧录到新模块（COM47）并通过真机验证：心跳含当前 WiFi 的 `ip`/`ssid`、连上后日志 `[STA] connected`。之前 v0.3.x 主链路（token、回滚、WiFi 书、就近连接、scan）已验证，见 `docs/验收记录.md` §6。
+> **状态**：`v0.3.5` 已编译，**待烧录验证**（写固件时 COM47 未插上）；v0.3.4（心跳含 `ip`/`ssid`、`[STA] connected` 日志）及之前 v0.3.x 主链路已真机验证，见 `docs/验收记录.md` §6。
 > 本文件写"要做什么、按什么规则做"；实现细节在 `src/`，验证进度在 `docs/验收记录.md`。
 
 ---
@@ -153,6 +153,7 @@ ESP-01S 没有 USB，只能用 **3.3V 电平版 USB-TTL**（不能用 5V 版）�
 | `ap_pass` | 配网热点密码 | 空（开放热点） | 固件常量 |
 | 已记住的 WiFi | 最多 8 组 SSID+密码，**只记真连上过的**（连上 `cfg.ssid` 那一刻才入书），就近连接时按信号强弱挑 | 空；首次连上后入书 1 组；旧版升级时把当前 `ssid`/`pass` 迁入 1 组 | 验证通过自动入书；10 秒重置清空 |
 | `token` | 写操作软锁，空 = 开放态 | 空（不启用） | 远程 `cfg` 签发/轮换/清除；重置清空 |
+| `gpio0` / `gpio1` | 通用 GPIO 通道（对外只认通道号，不认脚号）：`0`=输出低、`1`=输出高、`in`=输入上拉（释放）。通道 0→GPIO0，通道 1→GPIO2（与重置键/蓝灯共用） | `in` | 远程 `cfg` 改，**只改运行期不存盘**，重启一律回 `in`；通道 1 为输出时重置键暂停 |
 
 - 波特率：**115200 保证稳定**，230400 可试但不保证，更高不做（受 WiFi 阻塞发布限制）。不接波特率以外的帧格式，固定 8N1。
 - **存储**：双槽 EEPROM（总 4096B）+ magic + 版本号 + CRC32 + 写入序号，写较旧槽、读回校验。Config 在偏移 0（两槽各 296B），WiFi 书 + token 在偏移 1024（两槽各约 930B）。只在实际保存时写一次，不循环写。凭据不进仓库，默认值只留占位。
@@ -302,6 +303,7 @@ payload 用 `k=v` 以 `&` 连接，和配网页表单同一套写法。
 | `newtoken` | 私有态轮换：`token=<旧>&newtoken=<新>` | 立即生效，存盘 |
 | `tokenclear` | `1` = 清除 token，回到开放态（必须带当前 `token=`） | 立即生效，存盘 |
 | `save` | `0` = 只改运行期不写 Flash，重启回原值；默认写 | — |
+| `gpio0` / `gpio1` | 通用 GPIO 通道：`0`/`1`/`in`；输出低/输出高/输入上拉（释放） | **立即生效，不存盘**，重启回 `in`；私有态须带 `token=`；非法通道或值回 `gpioN=非法` |
 | `scan` | 只读诊断：同步扫一次附近 WiFi（约 2~3 秒，只发这一条，不验 token），按信号列前 8 个，已记住的标 `*` | 立刻回 `[CFG] scan N个: ssid(rssi) ...` |
 
 - 空 payload 或 `?` = **查询**，回一条 `[CFG] baud=115200 prefix=... host=... user=... mpass=(已设) token=(空|已设) wifi=N组`，**不回密码明文、不回 SSID 列表、不验 token**。
@@ -329,7 +331,7 @@ payload 用 `k=v` 以 `&` 连接，和配网页表单同一套写法。
 - **全部 retain**：订阅 `<prefix>/<devid>/#` 就一次收全 7 条，不需要先发请求。
 - **每次连上重发一遍**（在 `[BOOT]`/`key idle` 之后），所以 retain 内容永远跟当前固件版本一致，不会出现"设备升到 0.2.3、Broker 上还挂着 0.2.0 的说明"。
 - **主动取**：往 `help` 发 `?` 重发全部；发分片名（`cfg`、`topic`…）只取那一篇。发别的字符**不回话**。
-- 文本存 PROGMEM（Flash），不占 RAM；每条 ≤560 字节，单条发布用得下。
+- 文本存 PROGMEM（Flash），不占 RAM；每条 ≤700 字节（`help/cfg` 约 570 字节；MQTT 缓冲 768，发布缓冲 700）。
 - 不含密码；`host` 只给格式（`<host>:1883`），不给真实地址，说明被人看到也不泄露。
 - 不受 20 条/秒限流约束（只在连接建立和显式请求时发）。
 
@@ -403,7 +405,7 @@ uart_bridge/
   src/              按模块拆：config / bridge / webcfg / main
   include/
   docs/             接线图.svg、烧录与配网说明.md、验收记录.md、主机约定示例.md
-  firmware/         uart_bridge_v0.3.4.bin（ESP8266 只有一个镜像，写 0x0000）
+  firmware/         uart_bridge_v0.3.5.bin（ESP8266 只有一个镜像，写 0x0000）
   tools/            draw_wiring.py（重跑生成接线图）
   platformio.ini        板卡 esp01_1m，PubSubClient 锁 2.8.0
   platformio_local.ini  build_dir=C:/pio_build/uart_bridge，上传口，不入库
@@ -465,3 +467,4 @@ uart_bridge/
 
 | v0.3.3 | 2026-12-16 | **修 bug**：v0.3.1 重构候选表时 `staBeginCand()` 漏了一层下标(`gCandSsid[gCandIx]` 而不是 `gCandSsid[gCand[gCandIx]]`)，导致排序后永远只试候选表第 0 项(`cfg.ssid`)；表现为当前 WiFi 掉了之后不会切到书里另一组、每轮白等 15 秒、20 轮后反复重启。修好后掉线 → 几秒内自动切到书里可用网络 | 已烧录真机验证：关掉 huawei60 热点 → 设备自动切到 CMCC-d4Yz(192.168.31.34)并重新 online |
 | v0.3.4 | 2026-12-16 | `hb` 心跳 JSON 新增 `ip`、`ssid`（当前实际连接的网络，非 `cfg.ssid`，SSID 做 JSON 转义）；MQTT 连上后 `log` 增一条 `[STA] connected ssid=... ip=... rssi=...`；`help/topic` 与 `help/cfg` 文案同步（顺手修正 `ssid/pass` 说明为“连上才入已记列表”） | 已烧录真机验证：`hb` 含 `"ip":"192.168.31.34","ssid":"CMCC-d4Yz","ver":"0.3.4"`，`log` 有 `[STA] connected ssid=CMCC-d4Yz ip=192.168.31.34 rssi=-54` |
+| v0.3.5 | 2026-12-17 | 通用 GPIO 控制：`cfg` 新增 `gpio0`/`gpio1` 通道键（`0`/`1`/`in`），对外只认通道号，引脚映射在 `main.cpp` 的 `kGpioPin[]`（通道 0→GPIO0，通道 1→GPIO2），换板只改映射；只改运行期不存盘，重启全部回 `in`（上电 strapping 脚为高）；通道 1 输出时重置键暂停，回 `in` 后重新武装；`cfg ?` 带 `gpio0= gpio1=`；`help/cfg` 补说明并压缩文案（原 850B 超过 560 缓冲会被截断，发布缓冲改 700）；`save=` 不再被 gpio 触发写 Flash | 已编译（Flash 44.4%、RAM 55.1%）；**待烧录真机验证** |

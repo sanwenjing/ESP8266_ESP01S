@@ -3,7 +3,7 @@
 
 /* ==================== 版本与常量 ==================== */
 
-#define FW_VERSION      "0.3.4"
+#define FW_VERSION      "0.3.5"
 #define CFG_MAGIC       0xB71D
 #define CFG_VER         1
 #define EEPROM_TOTAL    4096        /* 扩到一个完整扇区：配置双槽 + WiFi 书双槽 */
@@ -53,6 +53,10 @@
 #define ROLLBACK_MS     60000   /* 远程改 WiFi 后，多久连不上就回滚上一组 */
 #define NB_MAGIC        0xB71E
 #define NB_VER          1
+
+/* 通用 GPIO 控制通道（v0.3.5）：外部只认通道号，不认脚号，换板子只改映射表。
+   运行时状态，不存盘，重启一律回 in（输入上拉）。 */
+#define GPIO_CH_MAX     2
 
 /* ==================== 配置结构 ==================== */
 

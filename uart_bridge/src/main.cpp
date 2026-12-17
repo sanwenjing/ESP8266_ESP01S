@@ -51,6 +51,38 @@ static uint32_t gDownAt     = 0;
 
 static void enterAp(uint32_t now);
 
+/* ==================== 通用 GPIO 通道（v0.3.5） ==================== */
+/* 外部只认通道号 gpio0 / gpio1，不认脚号；换板子只改这张映射表。
+   通道 0 → GPIO0（空的 strapping 脚）
+   通道 1 → GPIO2（与重置键/板载蓝灯共用：输出模式下按键判定暂停，回 in 即恢复）
+   状态只在 RAM 里，不存盘；重启一律回到 in（INPUT_PULLUP），保证 strapping 脚上电为高。 */
+static const uint8_t kGpioPin[GPIO_CH_MAX] = { 0, 2 };
+static int8_t  gGpioState[GPIO_CH_MAX]     = { -1, -1 };   /* -1=in, 0=输出低, 1=输出高 */
+static uint8_t gKeyCh = 1;                                 /* 重置键挂的是通道 1（GPIO2） */
+
+static void keyResetState(uint32_t now);
+
+int8_t gpioGet(uint8_t ch) {
+  if (ch >= GPIO_CH_MAX) return -2;
+  return gGpioState[ch];
+}
+
+int8_t gpioSet(uint8_t ch, int8_t val) {
+  if (ch >= GPIO_CH_MAX || val < -1 || val > 1) return -2;
+  uint8_t pin = kGpioPin[ch];
+  if (val < 0) {
+    pinMode(pin, INPUT_PULLUP);
+  } else {
+    digitalWrite(pin, val ? HIGH : LOW);
+    pinMode(pin, OUTPUT);
+  }
+  gGpioState[ch] = val;
+  /* 重置键所在的通道被切到输出（或切回输入）：按键状态机清零重来，
+     避免把输出电平当按键、或带旧的按住计时 → 输出态干脆不判键 */
+  if (ch == gKeyCh) keyResetState(millis());
+  return gGpioState[ch];
+}
+
 /* ==================== 动作 ==================== */
 
 static void staResetState(uint32_t now) {
@@ -264,7 +296,21 @@ static void staTick(uint32_t now) {
 
 /* ==================== 重置键 ==================== */
 
+static void keyResetState(uint32_t now) {
+  gArmed = false;
+  gHeld  = false;
+  gLevel = 0;
+  uint8_t pin = kGpioPin[gKeyCh];
+  bool low = (gGpioState[gKeyCh] >= 0) ? false : (digitalRead(pin) == LOW);
+  gRawLast   = low;
+  gRawChange = now;
+  if (DBG_SERIAL) {
+    Serial.print(F("[CFG] key 状态已复位 armed=0 t=")); Serial.println(now);
+  }
+}
+
 static void keyTick(uint32_t now) {
+  if (gGpioState[gKeyCh] >= 0) return;                   /* 通道 1 被当输出占用：重置键暂停 */
   if (now < KEY_QUIET_MS) return;                       /* 上电静默，防毛刺 */
 
   bool pressed = (digitalRead(PIN_KEY) == LOW);   /* true = 按下（脚对地） */
@@ -356,9 +402,14 @@ void setup() {
 
   if (cfg.devid[0] == 0) { cfgDeriveDevid(); cfgSave(); }  /* 首次启动派生 devid */
 
-  pinMode(PIN_KEY, INPUT_PULLUP);
+  /* 先把所有 GPIO 通道置成 in（输入上拉）并复位按键状态机：
+     既保证 strapping 脚上电为高，也避免 GPIO2 一开机读到低 */
+  for (uint8_t i = 0; i < GPIO_CH_MAX; i++) {
+    pinMode(kGpioPin[i], INPUT_PULLUP);
+    gGpioState[i] = -1;
+  }
   delay(5);
-  gRawLast = (digitalRead(PIN_KEY) == LOW);   /* true = 按下 */
+  keyResetState(millis());
   if (DBG_SERIAL) {
     Serial.print(F("[CFG] key 引脚开机电平="));
     Serial.println(digitalRead(PIN_KEY) ? F("HIGH(未按下)") : F("LOW(按下或对地)"));
