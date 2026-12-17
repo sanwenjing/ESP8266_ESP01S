@@ -671,21 +671,25 @@ int JkBms::pairState() { return s_pairState; }
 const char *JkBms::pairPinText() { return s_pairText; }
 
 void JkBms::presetPasskey(const char *pin6) {
-  if (!pin6 || strlen(pin6) != 6) return;
-  for (int i = 0; i < 6; i++)
+  if (!pin6) return;
+  size_t n = strlen(pin6);
+  if (n < 4 || n > 6) return;
+  for (size_t i = 0; i < n; i++)
     if (pin6[i] < '0' || pin6[i] > '9') return;
-  uint32_t v = (uint32_t)strtoul(pin6, nullptr, 10);
+  uint32_t v = (uint32_t)strtoul(pin6, nullptr, 10);  // "1234" → 1234，SMP 里就是 6 位的 001234
   BLESecurity::setPassKey(true, v);
-  jkLogf("[PAIR] 预置静态配对密码 %06lu\n", (unsigned long)v);
+  jkLogf("[PAIR] 预置静态配对密码 %06lu（输入 %s）\n", (unsigned long)v, pin6);
 }
 
 bool JkBms::pairPinSubmit(const char *pin6) {
-  if (!pin6 || strlen(pin6) != 6) return false;
-  for (int i = 0; i < 6; i++)
+  if (!pin6) return false;
+  size_t n = strlen(pin6);
+  if (n < 4 || n > 6) return false;
+  for (size_t i = 0; i < n; i++)
     if (pin6[i] < '0' || pin6[i] > '9') return false;
   s_pairPin = (uint32_t)strtoul(pin6, nullptr, 10);
-  strncpy(s_pairText, pin6, 6);
-  s_pairText[6] = 0;
+  strncpy(s_pairText, pin6, sizeof(s_pairText) - 1);
+  s_pairText[sizeof(s_pairText) - 1] = 0;
   s_pairWanted = false;
   s_pairState = 2;
   if (s_pairSem) xSemaphoreGive(s_pairSem);

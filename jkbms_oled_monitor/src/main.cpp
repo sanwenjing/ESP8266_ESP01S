@@ -180,8 +180,8 @@ static void doConnect() {
   }
   Ui::connecting(g_mac, g_attempt + 1);
   g_abortSent = false;  // 新一轮连接，中止标志清零
-  // v0.12.6：有 6 位存档密码就先设成静态 passkey，配对时协议栈直接拿来用，不用再按键输
-  if (strlen(g_pinSaved) == 6) JkBms::presetPasskey(g_pinSaved);
+  // v0.12.6：有 4~6 位存档密码就先设成静态 passkey，配对时协议栈直接拿来用，不用再按键输
+  if (strlen(g_pinSaved) >= 4) JkBms::presetPasskey(g_pinSaved);
   // 连接放到后台任务里做：Bluedroid 一次连接最长要等 30 秒，
   // 在主循环里同步等会把屏幕和按键全卡住。
   JkBms::connectStart(g_mac, g_type);
@@ -222,9 +222,9 @@ static void pinSubmit() {
   for (uint8_t i = 0; i < n; i++) s[i] = (char)('0' + g_pinDigit[i]);
   s[n] = 0;
   g_pinDlg = false;
-  // v0.12.6：BLE 配对密码必须正好 6 位，交给协议栈（不发给保护板协议帧）
+  // v0.12.6：BLE 配对密码（4 位如 1234，或 6 位；4 位在协议栈里按 001234 用），交给协议栈（不发协议帧）
   if (g_pinPair) {
-    if (n != 6) {
+    if (n != 4 && n != 6) {
       pinResetInput();
       return;
     }
@@ -267,9 +267,8 @@ static void pinLongPress() {
     return;
   }
   if (g_pinDigit[g_pinCur] < 0) return;   // 空格子上长按没意义，先短按出数字
-  // 普通密码：第 4 位或第 6 位弹「提交密码?」；BLE 配对密码必须 6 位，只在第 6 位弹
-  bool dlgHere = g_pinPair ? (g_pinCur == 5) : (g_pinCur == 3 || g_pinCur == 5);
-  if (dlgHere) {
+  // 第 4 位或第 6 位：弹「提交密码?」（配对密码也能输 4 位，1234 → 协议栈按 001234 用）
+  if (g_pinCur == 3 || g_pinCur == 5) {
     g_pinDlg = true;
     g_pinDlgSubmit = true;                // 默认高亮"提交"
     render();
@@ -1017,7 +1016,7 @@ void loop() {
     int ps = JkBms::pairState();
     if (ps == 3 && g_pairLastSt != 3) {
       const char *pt = JkBms::pairPinText();
-      if (pt && strlen(pt) == 6) {
+      if (pt && strlen(pt) >= 4) {
         strncpy(g_pinSaved, pt, sizeof(g_pinSaved) - 1);
         Settings::savePin(g_pinSaved);
         jkLogf("[PAIR] 配对成功，密码 %s 已存 NVS\n", g_pinSaved);
