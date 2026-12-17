@@ -57,7 +57,27 @@ static void setState(AppState s) {
   stSince = millis();
 }
 
+// ---- 密码输入状态（v0.12.0）----
+// 流程：连上保护板 3 秒没收到 0x02 实时帧 → 弹密码页。
+// 单键：短按=当前格数字 +1（0..9 循环），长按=确认这一位到下一格；
+// 第 4 位、第 6 位长按时弹「提交密码?」确认框（短按切 提交/继续，长按定）：
+//   提交 → 把 4 位或 6 位发给保护板（JkBms::sendPin）；
+//   继续 → 第 4 位去第 5 格；第 6 位绕回第 1 格（原数字保留，可回头改）。
+// 发出去后 3 秒内收到 0x02 帧 = 密码对（存 NVS，下次自动带密码）；超时 = 密码错，
+// 显示 1.5 秒「密码错误」后清空重输。
+static bool g_pinMode = false;          // 正在显示密码输入页
+static int8_t g_pinDigit[6] = {-1, -1, -1, -1, -1, -1};  // -1=空，0..9=数字
+static uint8_t g_pinCur = 0;            // 光标格 0..5
+static bool g_pinDlg = false;           // "提交密码?"确认框开着
+static bool g_pinDlgSubmit = true;      // true=高亮"提交"，false=高亮"继续"
+static char g_pinSaved[8] = {0};        // NVS 里存的密码（""=没存过）
+static bool g_pinAutoPending = false;   // 本次连接要不要先用存档密码自动试一次
+static bool g_pinWait = false;          // 已发出密码，等结果
+static uint32_t g_pinSentAt = 0;        // 发出密码的时刻
+static uint32_t g_pinErrUntil = 0;      // "密码错误"提示显示到什么时候（0=不显示）
+
 static uint32_t holdTargetMs() {
+  if (g_pinMode) return BTN_HOLD3_MS;   // 密码页不需要重置框的长按进度条
   if (g_dlgOpen) return BTN_HOLD3_MS;
   if (st == ST_LIST && JkBms::scanCount() > 0) return BTN_HOLD3_MS;
   if (st != ST_SPLASH) return BTN_HOLD_RESET_MS;
@@ -70,17 +90,47 @@ static uint32_t heldMs() { return btnIsDown ? (millis() - btnDownAt) : 0; }
 static void startScan();
 static void doConnect();
 
+// 本次连接开始时的帧计数基线：frameCount() 是开机累计、跨连接不清零，
+// 所以"连上之后一帧都没收到"要用 当前计数 == 基线 来判断（v0.12.0 修）。
+static uint32_t g_framesBase = 0;
+static bool noFramesYet() { return JkBms::frameCount() == g_framesBase; }
+
+static void pinResetInput() {
+  for (int i = 0; i < 6; i++) g_pinDigit[i] = -1;
+  g_pinCur = 0;
+  g_pinDlg = false;
+  g_pinDlgSubmit = true;
+}
+
+static uint8_t pinLenEntered() {
+  uint8_t n = 0;
+  while (n < 6 && g_pinDigit[n] >= 0) n++;
+  return n;
+}
+
+static void pinClearAll() {
+  g_pinMode = false;
+  g_pinWait = false;
+  g_pinErrUntil = 0;
+  g_pinAutoPending = false;
+  pinResetInput();
+}
+
 static void enterRun() {
   g_retryDelay = RECONNECT_MIN_MS;
   g_attempt = 0;
   g_dlgOpen = false;
   setState(ST_RUN);
+  g_framesBase = JkBms::frameCount();   // 本次连接从这一帧数起
+  pinClearAll();
+  g_pinAutoPending = (g_pinSaved[0] != 0);  // 有存档密码就先自动试一次
   jkLogLine("[APP] connected -> RUN");
   Logbuf::printf("STATE RUN");
 }
 
 static void enterRetry() {
   JkBms::disconnect();
+  pinClearAll();
   g_attempt++;
   setState(ST_RETRY);
   g_retryAt = millis() + g_retryDelay;
@@ -156,6 +206,109 @@ static void clearMsg();
 // 这种事只能靠肉眼看——截屏读的是显存，偏移发生在显存到面板之间，图上看不出来。
 bool g_edgeTest = false;
 
+// ---- 密码页：提交 / 长按 / 每轮轮询 ----
+static void pinSubmit() {
+  char s[8];
+  uint8_t n = pinLenEntered();
+  for (uint8_t i = 0; i < n; i++) s[i] = (char)('0' + g_pinDigit[i]);
+  s[n] = 0;
+  g_pinDlg = false;
+  if (n != 4 && n != 6) {   // 理论上弹框只会在 4 位/6 位时出现；保险起见
+    pinResetInput();
+    return;
+  }
+  jkLogf("[PIN] 提交密码 %s（%u 位）\n", s, (unsigned)n);
+  Logbuf::printf("PIN submit %s", s);
+  JkBms::sendPin(s, n);
+  g_pinWait = true;
+  g_pinSentAt = millis();
+  g_pinErrUntil = 0;
+}
+
+static void pinLongPress() {
+  if (g_pinWait) return;   // 等结果时按键无效
+  if (g_pinDlg) {
+    if (g_pinDlgSubmit) {
+      pinSubmit();
+      render();
+      return;
+    }
+    // 继续：第 4 位 → 第 5 格；第 6 位 → 绕回第 1 格（原数字保留，可回头改）
+    g_pinDlg = false;
+    g_pinDlgSubmit = true;
+    g_pinCur = (g_pinCur >= 5) ? 0 : (uint8_t)(g_pinCur + 1);
+    jkLogf("[PIN] 继续输入 → 第 %u 格\n", (unsigned)(g_pinCur + 1));
+    render();
+    return;
+  }
+  if (g_pinDigit[g_pinCur] < 0) return;   // 空格子上长按没意义，先短按出数字
+  if (g_pinCur == 3 || g_pinCur == 5) {   // 第 4 位或第 6 位：弹「提交密码?」
+    g_pinDlg = true;
+    g_pinDlgSubmit = true;                // 默认高亮"提交"
+    render();
+    return;
+  }
+  g_pinCur++;
+  render();
+}
+
+static void pollPin() {
+  uint32_t now = millis();
+
+  // 收到新帧 = 密码对（或者板子本来就不要密码）
+  if (g_pinMode || g_pinWait) {
+    if (!noFramesYet()) {
+      if (g_pinWait) {
+        char s[8];
+        uint8_t n = pinLenEntered();
+        for (uint8_t i = 0; i < n; i++) s[i] = (char)('0' + g_pinDigit[i]);
+        s[n] = 0;
+        if (n == 4 || n == 6) {
+          strncpy(g_pinSaved, s, sizeof(g_pinSaved) - 1);
+          Settings::savePin(g_pinSaved);
+          jkLogf("[PIN] 密码正确，已存 NVS：%s（%u 位）\n", g_pinSaved, (unsigned)n);
+          Logbuf::printf("PIN ok %s", g_pinSaved);
+        }
+        g_pinWait = false;
+      }
+      g_pinMode = false;
+      g_pinDlg = false;
+      g_pinErrUntil = 0;
+      return;
+    }
+  }
+  if (st != ST_RUN) return;
+
+  // 有存档密码：连上后先自动试一次
+  if (g_pinAutoPending && now - stSince > PIN_AUTO_DELAY_MS) {
+    g_pinAutoPending = false;
+    if (g_pinSaved[0]) {
+      jkLogf("[PIN] 自动尝试存档密码 %s\n", g_pinSaved);
+      JkBms::sendPin(g_pinSaved, (uint8_t)strlen(g_pinSaved));
+      g_pinWait = true;
+      g_pinSentAt = now;
+    }
+  }
+
+  // 发出后等结果：超时没帧 = 密码错
+  if (g_pinWait && now - g_pinSentAt > PIN_RESULT_TIMEOUT_MS) {
+    g_pinWait = false;
+    jkLogf("[PIN] 发出 %lums 没收到实时帧 → 判为密码错误（最近小包=%s）\n",
+           (unsigned long)PIN_RESULT_TIMEOUT_MS, JkBms::lastSmallHex());
+    Logbuf::printf("PIN fail");
+    if (g_pinMode) g_pinErrUntil = now + PIN_ERR_SHOW_MS;   // 界面上闪「密码错误」
+    pinResetInput();                                        // 清空重输
+  }
+
+  // 连上 3 秒还没有任何实时帧 → 弹密码页
+  if (!g_pinMode && !g_pinWait && noFramesYet() && now - stSince > PIN_PROMPT_DELAY_MS) {
+    g_pinMode = true;
+    pinResetInput();
+    jkLogLine("[PIN] 连上但没收到实时帧，进入密码输入页");
+    Logbuf::printf("PIN ask");
+  }
+}
+
 static void onShortPress() {
   // 屏上正盖着远程喊话或边缘自检页：按一下就是关掉它，不翻页
   if (msgLine1()[0] || g_edgeTest) {
@@ -169,6 +322,18 @@ static void onShortPress() {
   if (g_dlgOpen) {
     g_dlgConfirm = !g_dlgConfirm;
     render();  // 立刻重画，别等 200ms 的定时刷新
+    return;
+  }
+  if (g_pinMode) {
+    if (g_pinWait) return;   // 等结果时按键无效
+    if (g_pinDlg) {
+      g_pinDlgSubmit = !g_pinDlgSubmit;   // 提交 ⇄ 继续
+      render();
+      return;
+    }
+    int8_t &dg = g_pinDigit[g_pinCur];
+    dg = (dg < 0) ? 0 : (int8_t)((dg + 1) % 10);
+    render();
     return;
   }
   switch (st) {
@@ -197,6 +362,10 @@ static void onHold3() {
       g_dlgOpen = false;
       g_dlgConfirm = false;
     }
+    return;
+  }
+  if (g_pinMode) {
+    pinLongPress();
     return;
   }
   if (st == ST_LIST && JkBms::scanCount() > 0) {
@@ -390,7 +559,23 @@ static void render() {
       Ui::retry(g_mac, g_attempt, ctx.retryInS, g_lastWeak);
       break;
     case ST_RUN:
-      Ui::main(g_screen, g_cellScreens, ctx);
+      // 密码页/密码状态页盖在运行页上面（v0.12.0）
+      if (g_pinMode) {
+        if (g_pinErrUntil && (int32_t)(millis() - g_pinErrUntil) < 0) {
+          Ui::pinMessage("密码错误", "请重新输入");
+        } else if (g_pinWait) {
+          Ui::pinMessage("正在验证", "请稍等");
+        } else {
+          PinView pv;
+          for (int i = 0; i < 6; i++) pv.digit[i] = g_pinDigit[i];
+          pv.cur = g_pinCur;
+          pv.dlg = g_pinDlg;
+          pv.submitSel = g_pinDlgSubmit;
+          Ui::pinEntry(pv);
+        }
+      } else {
+        Ui::main(g_screen, g_cellScreens, ctx);
+      }
       break;
     default:
       break;
@@ -526,7 +711,7 @@ static void handleDevCmd(const char *p) {
   if (devWord(p, "help", &rest)) {
     jkLogLine("[CMD] OK dev help");
     jkLogLine("[CMD]   dev status | dev shot | dev log | dev say 文字 | dev clear | dev reboot");
-    jkLogLine("[CMD]   dev page edge|main | dev bt scan|reset|raw | dev set 项 值(预留)");
+    jkLogLine("[CMD]   dev page edge|main | dev bt scan|reset|raw | dev pin 1234|clear");
     return;
   }
   if (devWord(p, "status", &rest)) {
@@ -597,6 +782,27 @@ static void handleDevCmd(const char *p) {
       return;
     }
     jkLogf("[CMD] ERR dev bt 不认识的子命令 '%s'（scan|reset|raw）\n", rest);
+    return;
+  }
+  if (devWord(p, "pin", &rest)) {
+    if (devWord(rest, "clear", &rest)) {
+      Settings::clearPin();
+      g_pinSaved[0] = 0;
+      jkLogLine("[CMD] OK dev pin clear 已清除存档密码");
+      return;
+    }
+    size_t n = strlen(rest);
+    bool ok = (n == 4 || n == 6);
+    for (size_t i = 0; i < n && ok; i++) {
+      if (rest[i] < '0' || rest[i] > '9') ok = false;
+    }
+    if (!ok) {
+      jkLogLine("[CMD] ERR dev pin 需要 4 或 6 位数字（dev pin 1234 | dev pin clear）");
+      return;
+    }
+    Settings::savePin(rest);
+    strncpy(g_pinSaved, rest, sizeof(g_pinSaved) - 1);
+    jkLogf("[CMD] OK dev pin 已保存 %s\n", g_pinSaved);
     return;
   }
   if (devWord(p, "set", &rest)) {
@@ -723,6 +929,9 @@ void setup() {
   Logbuf::printf("BOOT v%s rst=%d", FW_VERSION, (int)esp_reset_reason());
 
   g_hasTarget = Settings::load(g_mac, sizeof(g_mac), g_name, sizeof(g_name), &g_type);
+  if (Settings::loadPin(g_pinSaved, sizeof(g_pinSaved))) {
+    jkLogf("[PIN] 已载入存档密码 %s（%u 位）\n", g_pinSaved, (unsigned)strlen(g_pinSaved));
+  }
   if (g_hasTarget) {
     jkLogf("[APP] saved target %s (%s) type=%u\n", g_name, g_mac, g_type);
   } else {
@@ -775,13 +984,15 @@ void loop() {
     case ST_RUN:
       if (!JkBms::isConnected()) {
         enterRetry();
-      } else if (JkBms::frameCount() == 0 && millis() - stSince > 60000) {
+      } else if (noFramesYet() && !g_pinMode && millis() - stSince > 60000) {
         // 连上了却 60 秒一帧都没有：保护板接受了连接但不发数据。
         // 一直挂着更没戏，主动断开重连一次，有机会换到一个"愿意服务"的连接。
+        // 密码页开着时不走这条：人正在输密码，断开就把输入冲掉了。
         jkLogLine("[APP] 连上 60 秒无数据，主动断开重连");
         Logbuf::printf("RUN 60s 无帧，重连");
         enterRetry();
       } else {
+        pollPin();   // 密码页：自动尝试 / 超时判错 / 触发弹框 / 成功后退出（v0.12.0）
         computeScreens();
         // 轻按翻到别的页后，3 秒没再按就自动回首页（g_screen=0 是总览页）。
         // 只看"不是首页"还不行——刚上电 g_pageAt=0，millis() 可能小于 3000，

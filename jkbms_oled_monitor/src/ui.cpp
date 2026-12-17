@@ -548,6 +548,83 @@ void Ui::resetDialog(bool confirm) {
   u8g2.sendBuffer();  // 框是独立调用的，必须自己把画面送出去，否则屏幕停在上一个画面
 }
 
+// ================= 密码输入页（v0.12.0）=================
+// 布局（128×64）：
+//   y 0..15    标题「蓝牙密码」
+//   y 18..39   6 个格子：18 宽 × 22 高，间隙 3，起点 x=2（2+5*21+18=125）
+//   y 45..60   底部提示
+// 光标格 = 实心反白（字挖黑）；还没输入的空格 = 只有边框没有数字。
+void Ui::pinEntry(const PinView &v) {
+  u8g2.clearBuffer();
+  txtC(0, "蓝牙密码");
+  for (int i = 0; i < 6; i++) {
+    int x = 2 + i * 21;
+    bool cur = (i == (int)v.cur);
+    bool has = (v.digit[i] >= 0);
+    char b[2] = {0, 0};
+    if (has) b[0] = (char)('0' + v.digit[i]);
+    if (cur) {
+      u8g2.drawBox(x, 18, 18, 22);
+      if (has) {
+        u8g2.setDrawColor(0);
+        u8g2.setFont(F_VAL);
+        u8g2.drawStr(x + 5, 35, b);
+        u8g2.setDrawColor(1);
+      }
+    } else {
+      u8g2.drawFrame(x, 18, 18, 22);
+      if (has) {
+        u8g2.setFont(F_VAL);
+        u8g2.drawStr(x + 5, 35, b);
+      }
+    }
+  }
+  if (!v.dlg) {
+    txtC(45, "短按改数 长按确认");
+    u8g2.sendBuffer();
+    return;
+  }
+  // 确认框：盖掉底下的格子（与重置框同一版式）
+  u8g2.setDrawColor(0);
+  u8g2.drawBox(0, 2, 128, 62);
+  u8g2.setDrawColor(1);
+  u8g2.drawFrame(2, 4, 124, 42);
+  char t[8];
+  int n = 0;
+  for (int i = 0; i < 6 && v.digit[i] >= 0; i++) t[n++] = (char)('0' + v.digit[i]);
+  t[n] = 0;
+  char line[32];
+  snprintf(line, sizeof(line), "提交密码 %s?", t);
+  txtC(6, line);
+  const char *a = "提交";
+  const char *b = "继续";
+  int aw = strW(a, false);
+  int bw = strW(b, false);
+  int ax = 20, bx = 80;
+  if (v.submitSel) {
+    u8g2.drawBox(ax - 6, 26, aw + 12, 18);
+    u8g2.setDrawColor(0);
+    txt(ax, 26, a);
+    u8g2.setDrawColor(1);
+    txt(bx, 26, b);
+  } else {
+    txt(ax, 26, a);
+    u8g2.drawBox(bx - 6, 26, bw + 12, 18);
+    u8g2.setDrawColor(0);
+    txt(bx, 26, b);
+    u8g2.setDrawColor(1);
+  }
+  txtC(48, "轻按切换 长按定");
+  u8g2.sendBuffer();
+}
+
+void Ui::pinMessage(const char *l1, const char *l2) {
+  u8g2.clearBuffer();
+  txtC(14, l1);
+  if (l2 && l2[0]) txtC(36, l2);
+  u8g2.sendBuffer();
+}
+
 // 诊断页：不依赖连接成功，扫到什么就显示什么，用来判断是空口问题还是过滤问题
 static void screenDiag(const BmsData &d, const UiCtx &ctx, bool stale) {
   (void)d;

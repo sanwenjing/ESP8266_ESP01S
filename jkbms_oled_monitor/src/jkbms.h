@@ -87,4 +87,8 @@ const char *probeLine();  // 最近一次数据通道探测的简要结果（屏
 void dumpRaw();           // 把最近一帧 300 字节以 hex 打到日志（命令 H）
 int lastConnectError();  // 最近一次连接失败的错误码（ESP_GATT 状态，0 表示没失败过）
 
+// 保护板蓝牙密码（v0.12.0）：把 4~6 位数字密码发给保护板
+bool sendPin(const char *pin, uint8_t len);
+const char *lastSmallHex();  // 最近收到的小包（<=16 字节）hex，定位密码回包用
+
 }  // namespace JkBms

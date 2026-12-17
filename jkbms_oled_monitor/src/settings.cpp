@@ -35,3 +35,28 @@ void Settings::clear() {
   prefs.clear();
   prefs.end();
 }
+
+// ---- 蓝牙密码（独立命名空间，clear() 不会动它）----
+static const char *NS_PIN = "jkpin";
+
+bool Settings::loadPin(char *out, size_t outLen) {
+  prefs.begin(NS_PIN, true);
+  String p = prefs.getString("pin", "");
+  prefs.end();
+  if (p.length() == 0 || p.length() >= outLen) return false;
+  strncpy(out, p.c_str(), outLen - 1);
+  out[outLen - 1] = 0;
+  return out[0] != 0;
+}
+
+void Settings::savePin(const char *pin) {
+  prefs.begin(NS_PIN, false);
+  prefs.putString("pin", pin);
+  prefs.end();
+}
+
+void Settings::clearPin() {
+  prefs.begin(NS_PIN, false);
+  prefs.remove("pin");
+  prefs.end();
+}

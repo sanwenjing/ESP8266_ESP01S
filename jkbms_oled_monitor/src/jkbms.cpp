@@ -1051,6 +1051,35 @@ const char *JkBms::probeLine() { return s_probeLine; }
 
 int8_t JkBms::rssi() { return s_client ? s_client->getRssi() : 0; }
 
+// 密码帧（v0.12.0 初稿）：AA 55 90 EB 05 <len> <ASCII 数字 × len> 00... <累加和>
+// 注意：这是按极空“命令字 0x05 = 对密码指令、写帧 = cmd + len + data”的惯例拼的，
+// 还没在升级后的板子上实测过；发出去后保护板回什么（小包/0x02 帧）都打在日志里，
+// 拿到实测数据再校正格式。
+bool JkBms::sendPin(const char *pin, uint8_t len) {
+  if (!s_chr || !pin || len < 1 || len > 6) return false;
+  uint8_t f[20] = {0};
+  f[0] = 0xAA;
+  f[1] = 0x55;
+  f[2] = 0x90;
+  f[3] = 0xEB;
+  f[4] = 0x05;   // 对密码指令
+  f[5] = len;
+  for (uint8_t i = 0; i < len; i++) f[6 + i] = (uint8_t)pin[i];
+  uint8_t crc = 0;
+  for (int i = 0; i < 19; i++) crc += f[i];
+  f[19] = crc;
+  char hex[64];
+  int n = 0;
+  for (int i = 0; i < 20 && n < (int)sizeof(hex) - 3; i++)
+    n += snprintf(hex + n, sizeof(hex) - n, "%02X", f[i]);
+  jkLogf("[JK] 发密码帧(%u位) %s\n", (unsigned)len, hex);
+  bool ok = s_chr->writeValue(f, sizeof(f), false);
+  jkLogf("[JK] 密码帧写入=%d\n", (int)ok);
+  return ok;
+}
+
+const char *JkBms::lastSmallHex() { return s_lastSmall; }
+
 static uint32_t s_scanT0 = 0;
 static uint32_t s_scanDurMs = 0;
 
