@@ -1009,7 +1009,12 @@ void loop() {
       break;
 
     case ST_LIST:
-      // 扫不到时不再自动重扫：停在结果页等用户轻按，避免屏幕大部分时间都停在扫描页
+      // 一台都没扫到：提示页停 NO_DEVICE_DWELL_MS 后自动重新搜索，循环扫（v0.12.1）。
+      // 扫到了设备就停着等用户长按选中，不自动重扫（否则选到一半列表会被冲掉）。
+      if (JkBms::scanCount() == 0 && millis() - stSince >= NO_DEVICE_DWELL_MS) {
+        jkLogLine("[APP] 没扫到设备，自动重新搜索");
+        startScan();
+      }
       break;
 
     default:

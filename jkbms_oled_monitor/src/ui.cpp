@@ -215,16 +215,16 @@ void Ui::noDevice(int total, int jkCount) {
   if (total == 0) {
     txtC(L1, "没收到蓝牙");
     txtC(L2, "查供电 天线");
-    txtC(L3, "轻按重新搜索");
+    txtC(L3, "2秒后自动重搜");
   } else if (jkCount == 0) {
     snprintf(b, sizeof(b), "扫到%d台", total);
     txtC(L1, b);
     txtC(L2, "都不是保护板");
-    txtC(L3, "轻按重新搜索");
+    txtC(L3, "2秒后自动重搜");
   } else {
     txtC(L1, "没找到保护板");
     txtC(L2, "检查电量距离");
-    txtC(L3, "轻按重新搜索");
+    txtC(L3, "2秒后自动重搜");
   }
   u8g2.sendBuffer();
 }
