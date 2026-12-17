@@ -40,6 +40,9 @@ static bool g_abortSent = false;  // 本轮连接是否已经请求过中止
 static uint32_t g_retryDelay = RECONNECT_MIN_MS;
 static uint32_t g_retryAt = 0;
 static int g_attempt = 0;
+// v0.12.9：BLE 配对。没配对成功之前不自动重复连接（等轻按）；配对成功过才走自动退避重连
+static bool g_paired = false;
+static bool g_retryPaused = false;  // 暂停自动重试中（屏上显示"按一下重试"）
 
 // ---- 按键状态 ----
 static bool btnStable = false;
@@ -138,6 +141,15 @@ static void enterRetry() {
   pinClearAll();
   g_attempt++;
   setState(ST_RETRY);
+  // v0.12.9：还没配对成功过 → 不自动重试，停在屏上等轻按（别反复去连保护板）
+  if (!g_paired) {
+    g_retryPaused = true;
+    g_retryAt = 0;
+    jkLogLine("[APP] 尚未配对，停止自动重连（轻按重试）");
+    Logbuf::printf("RETRY 未配对等轻按");
+    return;
+  }
+  g_retryPaused = false;
   g_retryAt = millis() + g_retryDelay;
   jkLogf("[APP] retry #%d in %lums\n", g_attempt, (unsigned long)g_retryDelay);
   if (g_retryDelay < RECONNECT_MAX_MS) {
@@ -180,6 +192,7 @@ static void doConnect() {
   }
   Ui::connecting(g_mac, g_attempt + 1);
   g_abortSent = false;  // 新一轮连接，中止标志清零
+  g_retryPaused = false;
   // v0.12.6：有 4~6 位存档密码就先设成静态 passkey，配对时协议栈直接拿来用，不用再按键输
   if (strlen(g_pinSaved) >= 4) JkBms::presetPasskey(g_pinSaved);
   // 连接放到后台任务里做：Bluedroid 一次连接最长要等 30 秒，
@@ -200,6 +213,8 @@ static void applyResetConfirm() {
   g_dlgConfirm = false;
   g_retryDelay = RECONNECT_MIN_MS;
   g_attempt = 0;
+  g_paired = false;
+  Settings::savePaired(false);
   g_lastWeak = false;
   Ui::message("已清除连接", "正在重新搜索");
   delay(600);
@@ -387,6 +402,15 @@ static void onShortPress() {
         // 最后一行是“重新搜索”（sel == scanCount()）
         g_listSel = (g_listSel + 1) % (JkBms::scanCount() + 1);
         Ui::list(JkBms::scanItem(0), JkBms::scanCount(), JkBms::scanJkCount(), g_listSel);
+      }
+      break;
+    case ST_RETRY:
+      // v0.12.9：未配对暂停中，轻按一下才去连一次
+      if (g_retryPaused) {
+        jkLogLine("[APP] 轻按重试");
+        g_attempt = 0;
+        g_retryDelay = RECONNECT_MIN_MS;
+        doConnect();
       }
       break;
     case ST_RUN:
@@ -577,7 +601,7 @@ static void render() {
   ctx.rssi = JkBms::rssi();
   ctx.attempt = g_attempt;
   int32_t left = (int32_t)(g_retryAt - millis());
-  ctx.retryInS = left > 0 ? (int)(left / 1000) + 1 : 0;
+  ctx.retryInS = g_retryPaused ? -1 : (left > 0 ? (int)(left / 1000) + 1 : 0);
   ctx.dlgOpen = g_dlgOpen;
   ctx.dlgConfirm = g_dlgConfirm;
   ctx.heldMs = heldMs();
@@ -991,6 +1015,8 @@ void setup() {
   if (Settings::loadPin(g_pinSaved, sizeof(g_pinSaved))) {
     jkLogf("[PIN] 已载入存档密码 %s（%u 位）\n", g_pinSaved, (unsigned)strlen(g_pinSaved));
   }
+  g_paired = Settings::loadPaired();
+  jkLogf("[PAIR] 配对状态：%s\n", g_paired ? "已配对过" : "未配对");
   if (g_hasTarget) {
     jkLogf("[APP] saved target %s (%s) type=%u\n", g_name, g_mac, g_type);
   } else {
@@ -1011,7 +1037,7 @@ void loop() {
 
   // v0.12.6：BLE 配对密码页。连接中/运行中都要轮询（配对发生在连上那一刻，状态还是 CONNWAIT）
   pollPin();
-  // 配对成功 → 把这次输的 6 位密码存 NVS，下次连之前预置成静态 passkey 免再输
+  // 配对成功 → 把这次输的 6 位密码存 NVS，下次连之前预置成静态 passkey 免再输；并记“已配对”
   {
     int ps = JkBms::pairState();
     if (ps == 3 && g_pairLastSt != 3) {
@@ -1021,6 +1047,8 @@ void loop() {
         Settings::savePin(g_pinSaved);
         jkLogf("[PAIR] 配对成功，密码 %s 已存 NVS\n", g_pinSaved);
       }
+      g_paired = true;
+      Settings::savePaired(true);
     }
     g_pairLastSt = ps;
   }
@@ -1080,7 +1108,7 @@ void loop() {
       break;
 
     case ST_RETRY:
-      if ((int32_t)(millis() - g_retryAt) >= 0) doConnect();
+      if (!g_retryPaused && (int32_t)(millis() - g_retryAt) >= 0) doConnect();
       break;
 
     case ST_LIST:

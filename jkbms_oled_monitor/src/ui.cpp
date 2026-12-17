@@ -249,13 +249,15 @@ void Ui::retry(const char *mac, int attempt, int inSec, bool weak) {
   u8g2.clearBuffer();
   txtC(L1, "连不上");
   txtC(L2, mac && mac[0] ? mac : "-");
-  if (weak) {
+  if (inSec < 0) {                 // v0.12.9：未配对，暂停自动重连，等轻按
+    txtC(L3, "未配对 按一下重试");
+  } else if (weak) {
     txtC(L3, "信号弱 靠近点");
   } else {
     char b[32];
     int err = JkBms::lastConnectError();
-    if (err) snprintf(b, sizeof(b), "错%02X 再%d秒", err & 0xFF, inSec < 0 ? 0 : inSec);
-    else snprintf(b, sizeof(b), "%d秒后重试", inSec < 0 ? 0 : inSec);
+    if (err) snprintf(b, sizeof(b), "错%02X 再%d秒", err & 0xFF, inSec);
+    else snprintf(b, sizeof(b), "%d秒后重试", inSec);
     txtC(L3, b);
   }
   (void)attempt;

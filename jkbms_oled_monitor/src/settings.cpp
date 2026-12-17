@@ -60,3 +60,17 @@ void Settings::clearPin() {
   prefs.remove("pin");
   prefs.end();
 }
+
+// ---- BLE 配对成功标记（v0.12.9，同一个 "jkpin" 命名空间）----
+bool Settings::loadPaired() {
+  prefs.begin(NS_PIN, true);
+  bool v = prefs.getBool("paired", false);
+  prefs.end();
+  return v;
+}
+
+void Settings::savePaired(bool paired) {
+  prefs.begin(NS_PIN, false);
+  prefs.putBool("paired", paired);
+  prefs.end();
+}

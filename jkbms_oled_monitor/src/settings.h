@@ -12,4 +12,8 @@ void clear();
 bool loadPin(char *out, size_t outLen);   // 有就拷出来返回 true
 void savePin(const char *pin);
 void clearPin();
+
+// BLE 配对是否成功过（v0.12.9）：没配对成功之前 C3 不自动反复重连
+bool loadPaired();
+void savePaired(bool paired);
 }  // namespace Settings
