@@ -1103,6 +1103,12 @@ void JkBms::scanBegin(int seconds) {
   scan->start((uint32_t)seconds, nullptr, false);
 }
 
+// 轻按“不等了”：把开始时刻往前拨，下一次 scanPoll 立刻走收尾流程（停扫、排序、出结果）。
+void JkBms::scanEndNow() {
+  if (s_scanDurMs == 0) return;
+  s_scanT0 = millis() - s_scanDurMs;
+}
+
 bool JkBms::scanPoll() {
   if (millis() - s_scanT0 < s_scanDurMs) return false;
 

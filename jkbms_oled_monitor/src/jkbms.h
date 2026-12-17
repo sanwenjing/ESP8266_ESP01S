@@ -66,6 +66,7 @@ bool isConnected();
 int8_t rssi();
 
 void scanBegin(int seconds);  // 非阻塞启动扫描
+void scanEndNow();            // 立即结束本轮扫描（下一次 scanPoll 就收尾出结果）
 bool scanPoll();              // 每轮 loop 调一次；到时返回 true（已停扫、排序、打印结果）
 void scanClear();
 int scanCount();              // 扫到的设备总数（不只是极空）
