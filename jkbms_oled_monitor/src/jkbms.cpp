@@ -157,7 +157,8 @@ static Layout makeLayoutBD() {
   l.tv = 234;
   l.pw = 154;      // u32 0.01W（暂未上屏，留作核对）
   l.cur = 158;
-  l.curScale = 0.01f;
+  // 0.11.9：用户要求小数点左移一位（按 ÷10 显示）。原来是 0.01f（与 154 功率字段实测互校一致）。
+  l.curScale = 0.001f;
   l.curI16 = true;
   l.t1 = 164;
   l.t2 = 214;
