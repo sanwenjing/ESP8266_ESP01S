@@ -347,7 +347,8 @@ static void onShortPress() {
       if (JkBms::scanJkCount() == 0) {
         startScan();
       } else {
-        g_listSel = (g_listSel + 1) % JkBms::scanJkCount();
+        // 最后一行是“重新搜索”（sel == scanJkCount()）
+        g_listSel = (g_listSel + 1) % (JkBms::scanJkCount() + 1);
         Ui::list(JkBms::scanItem(0), JkBms::scanJkCount(), JkBms::scanJkCount(), g_listSel);
       }
       break;
@@ -375,6 +376,12 @@ static void onHold3() {
     return;
   }
   if (st == ST_LIST && JkBms::scanJkCount() > 0) {
+    if (g_listSel >= JkBms::scanJkCount()) {
+      // 选中了最后一行“重新搜索”（v0.12.3）
+      jkLogLine("[APP] 选择：重新搜索");
+      startScan();
+      return;
+    }
     const ScanItem *it = JkBms::scanItem(g_listSel);
     if (!it) return;
     // 识别不出型号也允许连：连上后会把对端的服务/特征全列到串口，

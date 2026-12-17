@@ -184,17 +184,24 @@ void Ui::list(const ScanItem *items, int count, int jkCount, int sel) {
   txtR(126, BAR, "长按选中");
   u8g2.drawHLine(0, 15, 128);
 
+  // 列表最后追加一行“重新搜索”（v0.12.3）：sel == count 表示选中它
+  int totalRows = count + 1;
   int first = 0;
   if (sel >= 3) first = sel - 2;
   for (int i = 0; i < 3; i++) {
     int idx = first + i;
-    if (idx >= count) break;
+    if (idx >= totalRows) break;
     int y = 16 + i * 16;
-    const ScanItem &it = items[idx];
     if (idx == sel) {
       u8g2.drawBox(0, y - 1, 128, 16);
       u8g2.setDrawColor(0);
     }
+    if (idx == count) {
+      txt(3, y, "重新搜索");
+      u8g2.setDrawColor(1);
+      continue;
+    }
+    const ScanItem &it = items[idx];
     // 名字常常是空的（极空的广播不一定带名字），一律显示 MAC，用户能对上手机 App
     u8g2.setFont(F_NUM);
     int base = y + 13;
