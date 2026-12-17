@@ -40,7 +40,6 @@ static bool g_abortSent = false;  // 本轮连接是否已经请求过中止
 static uint32_t g_retryDelay = RECONNECT_MIN_MS;
 static uint32_t g_retryAt = 0;
 static int g_attempt = 0;
-static bool g_retryPaused = false;  // v0.12.8：连续失败达到上限，暂停自动重试等轻按
 
 // ---- 按键状态 ----
 static bool btnStable = false;
@@ -125,7 +124,6 @@ static void pinClearAll() {
 static void enterRun() {
   g_retryDelay = RECONNECT_MIN_MS;
   g_attempt = 0;
-  g_retryPaused = false;
   g_dlgOpen = false;
   setState(ST_RUN);
   g_framesBase = JkBms::frameCount();   // 本次连接从这一帧数起
@@ -141,14 +139,6 @@ static void enterRetry() {
   g_attempt++;
   setState(ST_RETRY);
   g_retryAt = millis() + g_retryDelay;
-  // v0.12.8：连续失败达到上限就停掉自动重试（保护板会被连着尝试弄得不广播），等人工轻按再试
-  if (g_attempt >= RECONNECT_MAX_FAILS) {
-    g_retryPaused = true;
-    g_retryAt = 0;
-    jkLogf("[APP] 连续失败 %d 次，暂停自动重试（轻按重试）\n", g_attempt);
-    Logbuf::printf("RETRY pause %d", g_attempt);
-    return;
-  }
   jkLogf("[APP] retry #%d in %lums\n", g_attempt, (unsigned long)g_retryDelay);
   if (g_retryDelay < RECONNECT_MAX_MS) {
     g_retryDelay *= 2;
@@ -190,7 +180,6 @@ static void doConnect() {
   }
   Ui::connecting(g_mac, g_attempt + 1);
   g_abortSent = false;  // 新一轮连接，中止标志清零
-  g_retryPaused = false;  // v0.12.8：手动/自动发起的新一轮都解除暂停
   // v0.12.6：有 4~6 位存档密码就先设成静态 passkey，配对时协议栈直接拿来用，不用再按键输
   if (strlen(g_pinSaved) >= 4) JkBms::presetPasskey(g_pinSaved);
   // 连接放到后台任务里做：Bluedroid 一次连接最长要等 30 秒，
@@ -400,15 +389,6 @@ static void onShortPress() {
         Ui::list(JkBms::scanItem(0), JkBms::scanCount(), JkBms::scanJkCount(), g_listSel);
       }
       break;
-    case ST_RETRY:
-      // v0.12.8：暂停自动重试时，轻按一下立刻重试一次（重试预算也重置）
-      if (g_retryPaused) {
-        jkLogLine("[APP] 轻按重试");
-        g_attempt = 0;
-        g_retryDelay = RECONNECT_MIN_MS;
-        doConnect();
-      }
-      break;
     case ST_RUN:
       g_screen = (g_screen + 1) % (g_cellScreens + 4);
       g_pageAt = millis();
@@ -597,7 +577,7 @@ static void render() {
   ctx.rssi = JkBms::rssi();
   ctx.attempt = g_attempt;
   int32_t left = (int32_t)(g_retryAt - millis());
-  ctx.retryInS = g_retryPaused ? -1 : (left > 0 ? (int)(left / 1000) + 1 : 0);
+  ctx.retryInS = left > 0 ? (int)(left / 1000) + 1 : 0;
   ctx.dlgOpen = g_dlgOpen;
   ctx.dlgConfirm = g_dlgConfirm;
   ctx.heldMs = heldMs();
@@ -1100,7 +1080,7 @@ void loop() {
       break;
 
     case ST_RETRY:
-      if (!g_retryPaused && (int32_t)(millis() - g_retryAt) >= 0) doConnect();
+      if ((int32_t)(millis() - g_retryAt) >= 0) doConnect();
       break;
 
     case ST_LIST:
