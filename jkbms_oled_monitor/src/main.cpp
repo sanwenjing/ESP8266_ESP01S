@@ -75,6 +75,10 @@ static bool g_pinAutoPending = false;   // 本次连接要不要先用存档密�
 static bool g_pinWait = false;          // 已发出密码，等结果
 static uint32_t g_pinSentAt = 0;        // 发出密码的时刻
 static uint32_t g_pinErrUntil = 0;      // "密码错误"提示显示到什么时候（0=不显示）
+// v0.12.6：上面的密码页现在也承担 BLE 配对密码（SMP passkey，必须是 6 位数字）。
+// g_pinPair=true 时这一页提交的是给协议栈的配对密码（只允许 6 位），而不是极空协议帧。
+static bool g_pinPair = false;
+static int g_pairLastSt = 0;            // 上次看到的配对状态（0/1/2/3/4）
 
 static uint32_t holdTargetMs() {
   if (g_pinMode) return BTN_HOLD3_MS;   // 密码页不需要重置框的长按进度条
@@ -113,6 +117,7 @@ static void pinClearAll() {
   g_pinWait = false;
   g_pinErrUntil = 0;
   g_pinAutoPending = false;
+  g_pinPair = false;
   pinResetInput();
 }
 
@@ -175,6 +180,8 @@ static void doConnect() {
   }
   Ui::connecting(g_mac, g_attempt + 1);
   g_abortSent = false;  // 新一轮连接，中止标志清零
+  // v0.12.6：有 6 位存档密码就先设成静态 passkey，配对时协议栈直接拿来用，不用再按键输
+  if (strlen(g_pinSaved) == 6) JkBms::presetPasskey(g_pinSaved);
   // 连接放到后台任务里做：Bluedroid 一次连接最长要等 30 秒，
   // 在主循环里同步等会把屏幕和按键全卡住。
   JkBms::connectStart(g_mac, g_type);
@@ -215,6 +222,22 @@ static void pinSubmit() {
   for (uint8_t i = 0; i < n; i++) s[i] = (char)('0' + g_pinDigit[i]);
   s[n] = 0;
   g_pinDlg = false;
+  // v0.12.6：BLE 配对密码必须正好 6 位，交给协议栈（不发给保护板协议帧）
+  if (g_pinPair) {
+    if (n != 6) {
+      pinResetInput();
+      return;
+    }
+    jkLogf("[PAIR] 屏幕提交配对密码 %s\n", s);
+    Logbuf::printf("PAIR submit");
+    JkBms::pairPinSubmit(s);
+    g_pinMode = false;
+    g_pinPair = false;
+    g_pinWait = false;
+    pinResetInput();
+    render();
+    return;
+  }
   if (n != 4 && n != 6) {   // 理论上弹框只会在 4 位/6 位时出现；保险起见
     pinResetInput();
     return;
@@ -244,7 +267,9 @@ static void pinLongPress() {
     return;
   }
   if (g_pinDigit[g_pinCur] < 0) return;   // 空格子上长按没意义，先短按出数字
-  if (g_pinCur == 3 || g_pinCur == 5) {   // 第 4 位或第 6 位：弹「提交密码?」
+  // 普通密码：第 4 位或第 6 位弹「提交密码?」；BLE 配对密码必须 6 位，只在第 6 位弹
+  bool dlgHere = g_pinPair ? (g_pinCur == 5) : (g_pinCur == 3 || g_pinCur == 5);
+  if (dlgHere) {
     g_pinDlg = true;
     g_pinDlgSubmit = true;                // 默认高亮"提交"
     render();
@@ -256,6 +281,19 @@ static void pinLongPress() {
 
 static void pollPin() {
   uint32_t now = millis();
+
+  // v0.12.6：协议栈在等 BLE 配对密码（ON 任务里 onPassKeyRequest 阻塞着）→ 弹密码页
+  if (JkBms::pairPinWanted() && !(g_pinMode && g_pinPair)) {
+    g_pinMode = true;
+    g_pinPair = true;
+    g_pinWait = false;
+    g_pinErrUntil = 0;
+    pinResetInput();
+    jkLogLine("[PAIR] 保护板要求 BLE 配对密码，弹出输入页（6 位）");
+    Logbuf::printf("PAIR page");
+    render();
+  }
+  if (g_pinMode && g_pinPair) return;   // 配对密码页走单独流程，不套协议帧密码那些判断
 
   // 收到新帧 = 密码对（或者板子本来就不要密码）
   if (g_pinMode || g_pinWait) {
@@ -515,6 +553,22 @@ static void computeScreens() {
 // 提示类消息自动退场的时刻（0 = 不自动消失）。喊话也走倒计时——按不到按钮时靠它兜底。
 static uint32_t s_msgHideAt = 0;
 
+// 密码页/密码状态页（v0.12.0；v0.12.6 起也用于 BLE 配对密码，连接中页面上同样要盖得出来）
+static void renderPinPage() {
+  if (g_pinErrUntil && (int32_t)(millis() - g_pinErrUntil) < 0) {
+    Ui::pinMessage("密码错误", "请重新输入");
+  } else if (g_pinWait) {
+    Ui::pinMessage("正在验证", "请稍等");
+  } else {
+    PinView pv;
+    for (int i = 0; i < 6; i++) pv.digit[i] = g_pinDigit[i];
+    pv.cur = g_pinCur;
+    pv.dlg = g_pinDlg;
+    pv.submitSel = g_pinDlgSubmit;
+    Ui::pinEntry(pv);
+  }
+}
+
 static void render() {
   // 正在截屏：画面必须定住，否则 9 片来自不同帧，拼出来的图会缺块。
   extern bool g_dumping;
@@ -566,7 +620,11 @@ static void render() {
       }
       break;
     case ST_CONNWAIT:
-      Ui::connecting(g_mac, g_attempt + 1);
+      if (g_pinMode) {         // v0.12.6：连接中要求 BLE 配对密码，密码页盖在连接页上
+        renderPinPage();
+      } else {
+        Ui::connecting(g_mac, g_attempt + 1);
+      }
       break;
     case ST_RETRY:
       Ui::retry(g_mac, g_attempt, ctx.retryInS, g_lastWeak);
@@ -574,18 +632,7 @@ static void render() {
     case ST_RUN:
       // 密码页/密码状态页盖在运行页上面（v0.12.0）
       if (g_pinMode) {
-        if (g_pinErrUntil && (int32_t)(millis() - g_pinErrUntil) < 0) {
-          Ui::pinMessage("密码错误", "请重新输入");
-        } else if (g_pinWait) {
-          Ui::pinMessage("正在验证", "请稍等");
-        } else {
-          PinView pv;
-          for (int i = 0; i < 6; i++) pv.digit[i] = g_pinDigit[i];
-          pv.cur = g_pinCur;
-          pv.dlg = g_pinDlg;
-          pv.submitSel = g_pinDlgSubmit;
-          Ui::pinEntry(pv);
-        }
+        renderPinPage();
       } else {
         Ui::main(g_screen, g_cellScreens, ctx);
       }
@@ -963,6 +1010,22 @@ void loop() {
   Logbuf::tick();
   JkBms::loop();
 
+  // v0.12.6：BLE 配对密码页。连接中/运行中都要轮询（配对发生在连上那一刻，状态还是 CONNWAIT）
+  pollPin();
+  // 配对成功 → 把这次输的 6 位密码存 NVS，下次连之前预置成静态 passkey 免再输
+  {
+    int ps = JkBms::pairState();
+    if (ps == 3 && g_pairLastSt != 3) {
+      const char *pt = JkBms::pairPinText();
+      if (pt && strlen(pt) == 6) {
+        strncpy(g_pinSaved, pt, sizeof(g_pinSaved) - 1);
+        Settings::savePin(g_pinSaved);
+        jkLogf("[PAIR] 配对成功，密码 %s 已存 NVS\n", g_pinSaved);
+      }
+    }
+    g_pairLastSt = ps;
+  }
+
   switch (st) {
     case ST_SPLASH:
       if (millis() - stSince > SPLASH_MS) {
@@ -1005,7 +1068,7 @@ void loop() {
         Logbuf::printf("RUN 60s 无帧，重连");
         enterRetry();
       } else {
-        pollPin();   // 密码页：自动尝试 / 超时判错 / 触发弹框 / 成功后退出（v0.12.0）
+        // 密码页的轮询已提到 loop() 顶部统一做（v0.12.6：配对页在 CONNWAIT 也要能弹）
         computeScreens();
         // 轻按翻到别的页后，3 秒没再按就自动回首页（g_screen=0 是总览页）。
         // 只看"不是首页"还不行——刚上电 g_pageAt=0，millis() 可能小于 3000，

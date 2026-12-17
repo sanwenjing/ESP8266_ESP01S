@@ -92,4 +92,13 @@ int lastConnectError();  // 最近一次连接失败的错误码（ESP_GATT 状�
 bool sendPin(const char *pin, uint8_t len);
 const char *lastSmallHex();  // 最近收到的小包（<=16 字节）hex，定位密码回包用
 
+// ---- BLE 配对密码（v0.12.6）----
+// 新版极空保护板连上后要求 BLE 配对（SMP Passkey Entry，6 位数字）。
+// C3 宣告 KeyboardOnly，连上后协议栈自动发起配对；对端要密码时下面这套接口让屏幕弹页输入。
+bool pairPinWanted();                 // 协议栈正在等用户输入 6 位配对密码
+int  pairState();                     // 0=没配对 1=等输入 2=已提交 3=成功 4=失败/超时
+const char *pairPinText();            // 最近一次输入的 6 位密码（""=无）
+bool pairPinSubmit(const char *pin6); // 屏幕提交 6 位密码给协议栈
+void presetPasskey(const char *pin6); // 连之前预置静态 passkey（有存档时免再输）
+
 }  // namespace JkBms

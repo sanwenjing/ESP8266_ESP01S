@@ -1,6 +1,7 @@
 #include "jkbms.h"
 
 #include "jklog.h"
+#define private public          // 诊断用：读 BLEClient::m_lastErr（连接失败时的 NimBLE 错误码，无公开 getter）
 #include <BLEAdvertisedDevice.h>
 #include <BLEClient.h>
 #include <BLEDevice.h>
@@ -8,6 +9,8 @@
 #include <BLERemoteDescriptor.h>
 #include <BLERemoteService.h>
 #include <BLEScan.h>
+#include <BLESecurity.h>
+#undef private
 #include <string.h>
 
 // 底层 GATT：库的 subscribe() 拿不到 CCCD 时，我们按句柄自己写。
@@ -652,11 +655,98 @@ static void sortItems() {
 }
 
 // ---------------- 对外接口 ----------------
+// ---- BLE 配对密码（v0.12.6）----
+// 新版极空保护板连接后要求配对密码（SMP Passkey Entry，6 位数字）。
+// C3 用 KeyboardOnly（ESP_IO_CAP_IN），连上后协议栈自动发起配对（BLESecurity 的 m_forceSecurity 默认开）；
+// 对端要密码时库回调 onPassKeyRequest()（跑在 NimBLE 任务里）阻塞等这里给的信号量，
+// 主循环弹出屏幕密码页，用户输 6 位 → pairPinSubmit() 叫醒它。
+static SemaphoreHandle_t s_pairSem = nullptr;
+static volatile bool s_pairWanted = false;
+static volatile int s_pairState = 0;     // 0 没配对 / 1 等输入 / 2 已提交 / 3 成功 / 4 失败
+static volatile uint32_t s_pairPin = 0;
+static char s_pairText[8] = {0};
+
+bool JkBms::pairPinWanted() { return s_pairWanted; }
+int JkBms::pairState() { return s_pairState; }
+const char *JkBms::pairPinText() { return s_pairText; }
+
+void JkBms::presetPasskey(const char *pin6) {
+  if (!pin6 || strlen(pin6) != 6) return;
+  for (int i = 0; i < 6; i++)
+    if (pin6[i] < '0' || pin6[i] > '9') return;
+  uint32_t v = (uint32_t)strtoul(pin6, nullptr, 10);
+  BLESecurity::setPassKey(true, v);
+  jkLogf("[PAIR] 预置静态配对密码 %06lu\n", (unsigned long)v);
+}
+
+bool JkBms::pairPinSubmit(const char *pin6) {
+  if (!pin6 || strlen(pin6) != 6) return false;
+  for (int i = 0; i < 6; i++)
+    if (pin6[i] < '0' || pin6[i] > '9') return false;
+  s_pairPin = (uint32_t)strtoul(pin6, nullptr, 10);
+  strncpy(s_pairText, pin6, 6);
+  s_pairText[6] = 0;
+  s_pairWanted = false;
+  s_pairState = 2;
+  if (s_pairSem) xSemaphoreGive(s_pairSem);
+  return true;
+}
+
+class JkSecCallbacks : public BLESecurityCallbacks {
+  uint32_t onPassKeyRequest() override {
+    jkLogLine("[PAIR] 保护板要求 BLE 配对密码，等屏幕输入 6 位");
+    Logbuf::printf("PAIR ask");
+    if (!s_pairSem) s_pairSem = xSemaphoreCreateBinary();
+    xSemaphoreTake(s_pairSem, 0);
+    s_pairState = 1;
+    s_pairWanted = true;
+    if (s_pairSem && xSemaphoreTake(s_pairSem, pdMS_TO_TICKS(28000)) == pdTRUE) {
+      s_pairWanted = false;
+      jkLogf("[PAIR] 提交配对密码 %06lu\n", (unsigned long)s_pairPin);
+      return s_pairPin;
+    }
+    s_pairWanted = false;
+    s_pairState = 4;
+    jkLogLine("[PAIR] 等配对密码超时（28 秒）");
+    return 0;  // 超时只能返回 0，这次配对会失败
+  }
+  void onPassKeyNotify(uint32_t passkey) override {
+    jkLogf("[PAIR] 对端显示 passkey=%06lu 等着输入（本机没有显示确认能力）\n", (unsigned long)passkey);
+  }
+  void onAuthenticationComplete(ble_gap_conn_desc *desc) override {
+    s_pairState = desc ? 3 : 4;
+    jkLogf("[PAIR] 配对%s\n", desc ? "成功" : "失败");
+    Logbuf::printf(desc ? "PAIR ok" : "PAIR fail");
+  }
+};
+
 void JkBms::begin() {
   BLEDevice::init("JK-OLED");
   BLEDevice::setPower(ESP_PWR_LVL_P9);
   BLEDevice::setMTU(247);
+  // v0.12.6：BLE 配对密码。C3 = KeyboardOnly（负责输密码），绑定 + MITM + LE Secure Connections
+  if (!s_pairSem) s_pairSem = xSemaphoreCreateBinary();
+  static JkSecCallbacks s_secCb;
+  BLEDevice::setSecurityCallbacks(&s_secCb);
+  BLESecurity::setCapability(ESP_IO_CAP_IN);
+  BLESecurity::setAuthenticationMode(true, true, true);
+  BLESecurity::setInitEncryptionKey();
+  BLESecurity::setRespEncryptionKey();
   if (!s_scanCb) s_scanCb = new ScanCb();
+}
+
+// 连接建立后协议栈会自动发起配对。给 3 秒看它进没进配对；进了就等出结果
+// （用户用单键输 6 位要时间，等够 90 秒；中途有 abort 也退出）。
+static volatile bool s_abortReq = false;  // 中止请求（探测/配对等待循环里要能读到）
+static void waitForPairing() {
+  uint32_t t0 = millis();
+  while (millis() - t0 < 3000 && s_pairState == 0 && !s_abortReq) vTaskDelay(pdMS_TO_TICKS(20));
+  if (s_pairState == 1 || s_pairState == 2) {
+    t0 = millis();
+    while (millis() - t0 < 90000 && s_pairState != 3 && s_pairState != 4 && !s_abortReq)
+      vTaskDelay(pdMS_TO_TICKS(50));
+  }
+  if (s_pairState != 0) jkLogf("[PAIR] 等待配对结束 state=%d\n", s_pairState);
 }
 
 // ---------------- 连接后探测 ----------------
@@ -698,7 +788,6 @@ static void dumpServices() {
 
 // ---------------- 连接 ----------------
 static bool connectBlocking(const char *mac, uint8_t addrType);  // 定义在下面
-static volatile bool s_abortReq = false;  // 中止请求（定义在这里，探测循环里要能读到）
 
 bool JkBms::connectTo(const char *mac, uint8_t addrType) {
   return connectBlocking(mac, addrType);
@@ -842,7 +931,8 @@ static bool connectBlockingImpl(const char *mac, uint8_t addrType) {
     uint32_t t0 = millis();
     ok = s_client->connect(addr, addrType, (uint32_t)CONNECT_TIMEOUT_S * 1000UL);
     uint32_t dur = millis() - t0;
-    jkLogf("[JK] 连接尝试 type=%u 用时%ums -> %s\n", addrType, dur, ok ? "成功" : "失败");
+    jkLogf("[JK] 连接尝试 type=%u 用时%ums -> %s (err=%d)\n", addrType, dur, ok ? "成功" : "失败",
+           ok ? 0 : (int)s_client->m_lastErr);
     repAddf("CONN try type=%u %ums ok=%d", addrType, dur, (int)ok);
     if (ok) {
       bool cp = s_client->updateConnParams(12, 12, 0, 150);
@@ -855,6 +945,10 @@ static bool connectBlockingImpl(const char *mac, uint8_t addrType) {
     s_lastErr = 0x3E;  // 屏上统一显示“对端无响应”，具体用时看日志
     return false;
   }
+
+  // v0.12.6：BLE 配对。连上后协议栈已自动发起配对，这里等结果再继续找服务
+  // （没开配对/板子不要密码时最多白等 3 秒）。
+  waitForPairing();
 
   // 连上以后先把它有什么全打出来：型号/固件不认识时，这是唯一能定条件的证据
   dumpServices();
